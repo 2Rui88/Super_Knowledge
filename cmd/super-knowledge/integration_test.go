@@ -438,7 +438,7 @@ func TestAgentHTTPKnowledgeChain(t *testing.T) {
 	t.Logf("retrieval steps=%d, model messages=%v, answer=%s, follow-up=%s", len(steps), sizes, final.Answer, hotel.Answer)
 }
 
-func TestRemembermeWindowAndSummary(t *testing.T) {
+func TestShortMemoryWindowAndSummary(t *testing.T) {
 	e := integrationEnv(t)
 	if e.redis == nil {
 		t.Skip("set SK_TEST_REDIS_URL to verify the Redis window")

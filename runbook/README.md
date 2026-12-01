@@ -22,7 +22,7 @@ go run ./cmd/super-knowledge search -libraries finance -mode semantic -query '�
 go run ./cmd/super-knowledge search -libraries product -mode keyword -query 'ERR_4012'
 ```
 
-混合模式用 ParadeDB 的中文分词和 BM25 取关键词命中，用 pgvector 的 HNSW 余弦索引取向量命中，按 [检索设计](WeKnora-search_knowledge-实现设计.md) 做 RRF、回表去重与 MMR 选片。`branches` 字段记录每路命中数量和候选深度。授权范围外的受限草案虽然已入库，默认用户的搜索、补读和引用接口都受范围限制。
+混合模式用 ParadeDB 的中文分词和 BM25 取关键词命中，用 pgvector 的 HNSW 余弦索引取向量命中。两路命中以 RRF 按名次融合，回表获取原文后去重，再用 MMR 优先选取相关且重复较少的片段。`branches` 字段记录每路命中数量和候选深度。授权范围外的受限草案虽然已入库，默认用户的搜索、补读和引用接口都受范围限制。
 
 ## 运行自动化链路测试
 
