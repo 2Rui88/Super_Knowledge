@@ -1,0 +1,23 @@
+package provider
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestReadStreamCombinesPartsAndUsage(t *testing.T) {
+	data := `data: {"choices":[{"delta":{"content":"查","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search_knowledge","arguments":"{\"query\":"}}]}}]}
+
+data: {"choices":[{"delta":{"content":"阅","tool_calls":[{"index":0,"function":{"arguments":"\"报销\"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":80,"completion_tokens":12}}
+
+data: [DONE]
+`
+	var text strings.Builder
+	reply, err := readStream(strings.NewReader(data), func(delta string) error { text.WriteString(delta); return nil })
+	if err != nil || len(reply.Calls) != 1 || reply.Calls[0].Function.Arguments != `{"query":"报销"}` ||
+		reply.Calls[0].ID != "call_1" || reply.Usage.Input != 80 || reply.Text != "查阅" || text.String() != reply.Text {
+		t.Fatalf("unexpected stream: %+v %v", reply, err)
+	}
+}

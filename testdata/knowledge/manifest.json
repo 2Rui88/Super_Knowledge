@@ -1,0 +1,92 @@
+{
+  "libraries": [
+    {
+      "id": "finance",
+      "name": "合成财务制度",
+      "keyword": true,
+      "vector": true
+    },
+    {
+      "id": "product",
+      "name": "合成产品手册",
+      "keyword": true,
+      "vector": true
+    },
+    {
+      "id": "operations",
+      "name": "合成运营流程",
+      "keyword": true,
+      "vector": false
+    },
+    {
+      "id": "restricted",
+      "name": "合成受限资料",
+      "keyword": true,
+      "vector": true
+    }
+  ],
+  "documents": [
+    {
+      "id": "travel-policy",
+      "library": "finance",
+      "title": "差旅报销制度",
+      "file": "finance/travel-policy.md",
+      "tags": [
+        "差旅",
+        "2026"
+      ],
+      "questions": {
+        "1": [
+          "公司国内因公出行的膳食费最高能核销多少？"
+        ]
+      }
+    },
+    {
+      "id": "international-travel",
+      "library": "finance",
+      "title": "境外差旅预支办法",
+      "file": "finance/international.md",
+      "tags": [
+        "境外",
+        "2025"
+      ]
+    },
+    {
+      "id": "order-errors",
+      "library": "product",
+      "title": "订单异常处理手册",
+      "file": "product/order-errors.md",
+      "tags": [
+        "订单",
+        "故障"
+      ]
+    },
+    {
+      "id": "payment-refunds",
+      "library": "product",
+      "title": "付款冲销操作",
+      "file": "product/refunds.md",
+      "tags": [
+        "支付"
+      ]
+    },
+    {
+      "id": "parcel-guide",
+      "library": "operations",
+      "title": "配送与物流流程",
+      "file": "operations/parcel.md",
+      "tags": [
+        "物流"
+      ]
+    },
+    {
+      "id": "draft-expenses",
+      "library": "restricted",
+      "title": "受限差旅草案",
+      "file": "restricted/draft.md",
+      "tags": [
+        "差旅"
+      ]
+    }
+  ]
+}

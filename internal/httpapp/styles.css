@@ -1,0 +1,26 @@
+:root { color-scheme: light; font-family: system-ui, "Microsoft YaHei", sans-serif; color: #202d28; background: #f1f4ee; }
+* { box-sizing: border-box; }
+main { width: min(100% - 2rem, 46rem); margin: 3rem auto; }
+header, .actions { display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+header { padding-bottom:1rem; }
+h1 { margin:0; letter-spacing:-.055em; font-size:clamp(2rem, 6vw, 3.4rem); }
+header p, #asked, #connection { color:#4b6055; }
+form, article { background:white; border:1px solid #d1dbd1; border-radius:1rem; padding:1.25rem; }
+label, summary { display:block; font-weight:600; margin:.25rem 0; }
+summary { cursor:pointer; display:list-item; }
+textarea, input[type=password] { width:100%; border:1px solid #788d81; border-radius:.5rem; padding:.65rem; font:inherit; }
+textarea { resize:vertical; margin-bottom:.65rem; }
+fieldset { margin:.6rem 0; border:1px solid #c8d2c9; border-radius:.5rem; }
+fieldset label { display:inline-block; margin:.25rem .65rem .25rem 0; font-weight:400; }
+button { border:1px solid #37604b; padding:.55rem .8rem; border-radius:.45rem; color:#143f2c; background:white; font:inherit; cursor:pointer; }
+button:disabled { opacity:.5; cursor:default; }
+button[type=submit] { background:#23513d; color:white; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline:2px solid #346751; outline-offset:2px; }
+article { min-height:8rem; }
+article h2 { margin-top:0; }
+#answer, #source-body { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+#answer button { padding:.05rem .28rem; font-size:.85em; margin:0 .15rem; }
+article details { margin-top:1rem; }
+dialog { width:min(36rem, 90vw); border:1px solid #345542; border-radius:1rem; }
+dialog > button { float:right; }
+dialog::backdrop { background:#18291db0; }

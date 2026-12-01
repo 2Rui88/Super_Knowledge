@@ -1,0 +1,28 @@
+name: super-knowledge
+services:
+  postgres:
+    image: paradedb/paradedb:v0.25.11-pg17
+    environment:
+      POSTGRES_DB: super_knowledge
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: super-knowledge-local
+    ports:
+      - "127.0.0.1:${SK_POSTGRES_PORT:-5447}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d super_knowledge"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "127.0.0.1:${SK_REDIS_PORT:-6397}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  postgres:

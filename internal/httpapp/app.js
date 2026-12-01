@@ -1,0 +1,215 @@
+const element = (id) => document.getElementById(id);
+const token = element("token");
+token.value = sessionStorage.getItem("sk-token") || "";
+let session = sessionStorage.getItem("sk-session") || crypto.randomUUID();
+let active = null;
+sessionStorage.setItem("sk-session", session);
+
+async function request(path, options = {}) {
+  const headers = new Headers(options.headers);
+  if (token.value) headers.set("Authorization", "Bearer " + token.value);
+  const response = await fetch(path, { ...options, headers });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "请求失败");
+  }
+  return response;
+}
+
+async function libraries() {
+  try {
+    const info = await (await request("/api/knowledge-bases")).json();
+    const group = element("libraries");
+    for (const label of group.querySelectorAll("label")) label.remove();
+    for (const lib of info.libraries) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = lib.id;
+      input.checked = true;
+      label.append(input, " " + lib.name);
+      group.append(label);
+    }
+    element("connection").textContent = "模型 · " + info.model;
+  } catch (error) {
+    element("connection").textContent = error.message;
+  }
+}
+token.addEventListener("change", () => {
+  sessionStorage.setItem("sk-token", token.value);
+  libraries();
+});
+
+function showAnswer(text, citations) {
+  const target = element("answer");
+  const byHandle = new Map(citations.map((item, index) => [item.handle, [item, index + 1]]));
+  target.replaceChildren();
+  const marker = /<ref id="(chunk:\/\/[0-9]+)"\/>/g;
+  let after = 0;
+  for (const match of text.matchAll(marker)) {
+    target.append(text.slice(after, match.index));
+    const entry = byHandle.get(match[1]);
+    if (entry) {
+      const [reference, index] = entry;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "[" + index + "]";
+      button.title = reference.title;
+      button.addEventListener("click", async () => {
+        try {
+          const source = await (await request("/api/citations/" + reference.id)).json();
+          element("source-title").textContent = source.title;
+          element("source-position").textContent =
+            (source.section ? source.section + " · " : "") + "原文第 " + source.start_line + "–" + source.end_line + " 行";
+          element("source-body").textContent = source.content;
+          element("source").showModal();
+        } catch (error) {
+          element("status").textContent = error.message;
+        }
+      });
+      target.append(button);
+    }
+    after = match.index + match[0].length;
+  }
+  target.append(text.slice(after));
+}
+
+async function stream(state) {
+  while (active === state && !state.done) {
+    const response = await request("/api/agent-runs/" + state.id + "/events?after=" + state.cursor);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (active === state && !state.done) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let end;
+        while ((end = buffer.indexOf("\n\n")) >= 0) {
+          const message = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const id = Number(message.match(/^id: (\d+)$/m)?.[1]);
+          const kind = message.match(/^event: (.+)$/m)?.[1];
+          const data = message.match(/^data: (.+)$/m)?.[1];
+          if (id > state.cursor && kind && data) {
+            update(state, kind, JSON.parse(data));
+            state.cursor = id;
+          }
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    if (!state.done) {
+      const current = await (await request("/api/agent-runs/" + state.id)).json();
+      if (["completed", "stopped", "failed"].includes(current.status)) {
+        update(state, "complete", current);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }
+  }
+}
+
+function update(state, kind, data) {
+  if (kind === "answer_delta") {
+    state.text += data.text;
+    showAnswer(state.text, []);
+  } else if (kind === "answer_reset") {
+    state.text = "";
+    showAnswer("", []);
+  } else if (kind === "tool_result") {
+    const li = document.createElement("li");
+    const name = data.tool === "search_knowledge" ? "搜索知识库" : "补读原文";
+    li.textContent = name + " · " + data.matches + " 个片段 · " + data.took_ms + " ms";
+    element("steps").append(li);
+    element("status").textContent = "正在核对资料…";
+  } else if (["complete", "stopped", "error"].includes(kind)) {
+    state.done = true;
+    showAnswer(data.answer || "", data.citations || []);
+    element("status").textContent = {
+      completed: "回答已保存", stopped: "已停止", failed: "回答中断，可重新提问"
+    }[data.status] || "";
+  }
+}
+
+function controls(busy) {
+  element("send").disabled = busy;
+  element("stop").disabled = !busy || !active;
+  element("new").disabled = busy;
+}
+
+element("chat").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const question = element("question").value.trim();
+  if (!question) return;
+  controls(true);
+  element("status").textContent = "正在创建回答…";
+  const libraries = Array.from(element("libraries").querySelectorAll("input:checked"), (input) => input.value);
+  if (element("libraries").querySelector("input") && libraries.length === 0) {
+    element("status").textContent = "请至少选择一个知识库。";
+    controls(false);
+    return;
+  }
+  try {
+    const response = await request("/api/sessions/" + session + "/agent-runs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, client_request_id: crypto.randomUUID(), knowledge_base_ids: libraries })
+    });
+    const run = await response.json();
+    const resume = { id: run.run_id, question };
+    sessionStorage.setItem("sk-run", JSON.stringify(resume));
+    await attach(resume);
+  } catch (error) {
+    element("status").textContent = error.message;
+  } finally {
+    controls(false);
+  }
+});
+
+async function attach(run) {
+  const state = { id: run.id, cursor: 0, done: false, text: "" };
+  active = state;
+  controls(true);
+  element("response").hidden = false;
+  element("asked").textContent = run.question;
+  element("steps").replaceChildren();
+  showAnswer("", []);
+  try {
+    for (let attempt = 0; !state.done; attempt++) {
+      try {
+        await stream(state);
+      } catch (error) {
+        if (active !== state || attempt >= 3) throw error;
+        element("status").textContent = "连接中断，正在恢复…";
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+      }
+    }
+  } finally {
+    if (active === state) active = null;
+    controls(false);
+  }
+}
+
+element("stop").addEventListener("click", async () => {
+  if (!active) return;
+  try { await request("/api/agent-runs/" + active.id + "/stop", { method: "POST" }); }
+  catch (error) { element("status").textContent = error.message; }
+});
+element("new").addEventListener("click", () => {
+  session = crypto.randomUUID();
+  sessionStorage.setItem("sk-session", session);
+  sessionStorage.removeItem("sk-run");
+  element("question").value = "";
+  element("response").hidden = true;
+  element("status").textContent = "";
+});
+element("dismiss").addEventListener("click", () => element("source").close());
+libraries();
+try {
+  const run = JSON.parse(sessionStorage.getItem("sk-run"));
+  if (run?.id) attach(run).catch((error) => { element("status").textContent = error.message; });
+} catch {
+  sessionStorage.removeItem("sk-run");
+}
