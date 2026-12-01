@@ -32,6 +32,9 @@ type Runs interface {
 type Knowledge interface {
 	Libraries(context.Context, kb.Scope) ([]kb.Library, error)
 	Chunk(context.Context, kb.Scope, string, bool) (kb.Chunk, error)
+	Ingest(context.Context, string, kb.Document) (kb.IngestResult, error)
+	Workbook(context.Context, kb.Scope, kb.Chunk) (kb.Workbook, error)
+	Worksheet(context.Context, kb.Scope, kb.Chunk) ([]kb.ExcelRecord, error)
 }
 
 type Stopper interface{ Cancel(string) }
@@ -69,6 +72,7 @@ func (a App) Handler() http.Handler {
 		respond(w, 200, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /api/knowledge-bases", a.authorize(a.libraries))
+	mux.HandleFunc("PUT /api/knowledge-bases/{library}/workbooks/{document}", a.authorize(a.uploadWorkbook))
 	mux.HandleFunc("POST /api/sessions/{session_id}/agent-runs", a.authorize(a.start))
 	mux.HandleFunc("GET /api/agent-runs/{id}", a.authorize(a.get))
 	mux.HandleFunc("GET /api/agent-runs/{id}/events", a.authorize(a.events))
@@ -215,6 +219,10 @@ func (a App) citation(w http.ResponseWriter, r *http.Request) {
 	chunk, err := a.Knowledge.Chunk(r.Context(), scope, id, false)
 	if err != nil {
 		a.failure(w, err)
+		return
+	}
+	if view := r.URL.Query().Get("view"); view != "" && chunk.Sheet != "" {
+		a.workbookSource(w, r, scope, chunk, view)
 		return
 	}
 	respond(w, 200, chunk)

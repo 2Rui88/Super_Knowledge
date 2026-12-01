@@ -42,6 +42,8 @@ type Evidence struct {
 	Ordinal    int      `json:"chunk_index"`
 	StartLine  int      `json:"start_line"`
 	EndLine    int      `json:"end_line"`
+	Sheet      string   `json:"sheet,omitempty"`
+	Rows       []int    `json:"rows,omitempty"`
 	Score      *float64 `json:"score,omitempty"`
 	MatchType  string   `json:"match_type,omitempty"`
 	Snippet    string   `json:"match_snippet,omitempty"`
@@ -216,7 +218,7 @@ func (t *toolState) add(out *result, c kb.Chunk, hit *kb.Hit, role string) bool 
 		docID = "doc://" + strconv.Itoa(len(t.docHandles)+1)
 	}
 	evidence := Evidence{ID: id, DocumentID: docID, LibraryID: "kb://" + c.Library, Title: c.Title,
-		Version: c.Version, Section: c.Section, Content: c.Body, Ordinal: c.Ordinal, StartLine: c.StartLine, EndLine: c.EndLine, Role: role}
+		Version: c.Version, Section: c.Section, Content: c.Body, Ordinal: c.Ordinal, StartLine: c.StartLine, EndLine: c.EndLine, Sheet: c.Sheet, Rows: c.Rows, Role: role}
 	if hit != nil {
 		evidence.Score, evidence.MatchType, evidence.Snippet = &hit.Score, hit.MatchType, hit.Snippet
 	}

@@ -20,6 +20,8 @@ async function libraries() {
   try {
     const info = await (await request("/api/knowledge-bases")).json();
     const group = element("libraries");
+    const destination = element("workbook-library");
+    destination.replaceChildren();
     for (const label of group.querySelectorAll("label")) label.remove();
     for (const lib of info.libraries) {
       const label = document.createElement("label");
@@ -29,7 +31,13 @@ async function libraries() {
       input.checked = true;
       label.append(input, " " + lib.name);
       group.append(label);
+      if (lib.keyword && lib.embedding_model) destination.add(new Option(lib.name, lib.id));
     }
+    element("workbook-submit").disabled = destination.length === 0;
+    const uploadStatus = element("workbook-status");
+    const noDestination = "当前没有同时启用关键词和向量索引的知识库。";
+    if (!destination.length) uploadStatus.textContent = noDestination;
+    else if (uploadStatus.textContent === noDestination) uploadStatus.textContent = "";
     element("connection").textContent = "模型 · " + info.model;
   } catch (error) {
     element("connection").textContent = error.message;
@@ -39,6 +47,104 @@ token.addEventListener("change", () => {
   sessionStorage.setItem("sk-token", token.value);
   libraries();
 });
+
+element("workbook-upload").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = element("workbook-file").files[0];
+  const library = element("workbook-library").value;
+  if (!file || !library) return;
+  const button = element("workbook-submit");
+  const status = element("workbook-status");
+  button.disabled = true;
+  status.textContent = "正在解析并建立索引…";
+  try {
+    const filename = new TextEncoder().encode(file.name.normalize("NFC"));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", filename));
+    const id = "excel-" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const form = new FormData();
+    form.append("file", file);
+    form.append("header_row", element("workbook-header").value);
+    const response = await request("/api/knowledge-bases/" + encodeURIComponent(library) + "/workbooks/" + id,
+      { method: "PUT", body: form });
+    const result = await response.json();
+    status.textContent = "已导入 " + result.chunks + " 个检索块。";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function showSource(reference) {
+  const path = "/api/citations/" + encodeURIComponent(reference.id);
+  const source = await (await request(path)).json();
+  const preview = element("source-worksheet");
+  const position = element("source-position");
+  const download = element("source-download");
+  element("source-title").textContent = source.title;
+  element("source-body").textContent = source.content;
+  preview.replaceChildren();
+  download.hidden = !source.sheet;
+  download.onclick = null;
+  position.textContent = source.sheet
+    ? "工作表「" + source.sheet + "」 · 第 " + source.rows.join("、") + " 行"
+    : (source.section ? source.section + " · " : "") + "原文第 " + source.start_line + "–" + source.end_line + " 行";
+  if (source.sheet) {
+    download.onclick = async () => {
+      try {
+        const response = await request(path + "?view=download");
+        const link = document.createElement("a");
+        const url = URL.createObjectURL(await response.blob());
+        link.href = url;
+        link.download = source.title;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (error) {
+        preview.textContent = error.message;
+      }
+    };
+    preview.textContent = "正在核对原表位置…";
+  }
+  const dialog = element("source");
+  dialog.dataset.citation = path;
+  dialog.showModal();
+  if (!source.sheet) return;
+  try {
+    const sheet = await (await request(path + "?view=worksheet")).json();
+    if (dialog.open && dialog.dataset.citation === path) {
+      renderWorksheet(preview, sheet.records);
+    }
+  } catch {
+    if (dialog.open && dialog.dataset.citation === path) {
+      position.textContent = "无法核对工作表「" + source.sheet + "」的原表位置。";
+      preview.replaceChildren();
+    }
+  }
+}
+
+function renderWorksheet(target, records) {
+  const columns = new Map();
+  for (const row of records) {
+    for (const field of row.fields) columns.set(field.column, field.name);
+  }
+  const ordered = Array.from(columns.entries()).sort((a, b) => a[0] - b[0]);
+  const table = document.createElement("table");
+  const header = table.createTHead().insertRow();
+  for (const name of ["Excel 行号", ...ordered.map(([, name]) => name)]) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = name;
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  for (const record of records) {
+    const row = body.insertRow();
+    const values = new Map(record.fields.map((field) => [field.column, field.value]));
+    row.insertCell().textContent = record.row;
+    for (const [column] of ordered) row.insertCell().textContent = values.get(column) ?? "";
+  }
+  target.replaceChildren(table);
+}
 
 function showAnswer(text, citations) {
   const target = element("answer");
@@ -57,12 +163,7 @@ function showAnswer(text, citations) {
       button.title = reference.title;
       button.addEventListener("click", async () => {
         try {
-          const source = await (await request("/api/citations/" + reference.id)).json();
-          element("source-title").textContent = source.title;
-          element("source-position").textContent =
-            (source.section ? source.section + " · " : "") + "原文第 " + source.start_line + "–" + source.end_line + " 行";
-          element("source-body").textContent = source.content;
-          element("source").showModal();
+          await showSource(reference);
         } catch (error) {
           element("status").textContent = error.message;
         }

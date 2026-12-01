@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"hash/fnv"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -89,8 +90,10 @@ func (Embedder) Embed(ctx context.Context, texts []string) ([][]float32, error) 
 type Model struct{}
 
 type evidence struct {
-	ID      string `json:"id"`
-	Content string `json:"content"`
+	ID        string `json:"id"`
+	Content   string `json:"content"`
+	Sheet     string `json:"sheet"`
+	MatchType string `json:"match_type"`
 }
 
 type toolOutput struct {
@@ -202,9 +205,33 @@ func (Model) Complete(ctx context.Context, req model.Request, emit func(string) 
 		}
 	}
 	if len(found) > 0 {
-		return textResponse(req, strings.NewReplacer("<", "＜", ">", "＞").Replace(found[0].Content)+ref(found[0].ID), emit)
+		part := found[0]
+		content := part.Content
+		if part.Sheet != "" && part.MatchType == "exact" {
+			terms := kb.ExactQueryTerms(question)
+			for _, row := range strings.Split(content, "\n") {
+				if matchesRecord(row, terms) {
+					content = row
+					break
+				}
+			}
+		}
+		return textResponse(req, strings.NewReplacer("<", "＜", ">", "＞").Replace(content)+ref(part.ID), emit)
 	}
 	return textResponse(req, "当前资料未提供足够依据，暂时无法确认。", emit)
+}
+
+func matchesRecord(row string, terms []string) bool {
+	for _, field := range strings.Split(row, ", ") {
+		name, value, ok := strings.Cut(field, ": ")
+		if !ok {
+			continue
+		}
+		if slices.Contains(terms, kb.ExcelIdentifier(name, value)) {
+			return true
+		}
+	}
+	return false
 }
 
 func ref(id string) string { return "<ref id=\"" + id + "\"/>" }

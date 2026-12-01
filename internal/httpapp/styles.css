@@ -18,6 +18,11 @@ button[type=submit] { background:#23513d; color:white; }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline:2px solid #346751; outline-offset:2px; }
 article { min-height:8rem; }
 article h2 { margin-top:0; }
+#workbook-upload { display:grid; gap:.5rem; padding:.75rem 0; }
+#workbook-upload button { justify-self:start; }
+#source-worksheet { max-width:100%; overflow:auto; }
+#source-worksheet table { border-collapse:collapse; }
+#source-worksheet th, #source-worksheet td { padding:.4rem .6rem; border:1px solid currentColor; min-width:5rem; overflow-wrap:anywhere; }
 #answer, #source-body { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
 #answer button { padding:.05rem .28rem; font-size:.85em; margin:0 .15rem; }
 article details { margin-top:1rem; }
