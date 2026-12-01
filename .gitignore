@@ -1,2 +1,4 @@
 /.archify/
 /docs/
+*.html
+*.htm

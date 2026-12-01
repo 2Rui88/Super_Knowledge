@@ -50,9 +50,6 @@ type App struct {
 	StreamHeartbeat time.Duration
 }
 
-//go:embed index.html
-var html []byte
-
 //go:embed app.js
 var script []byte
 
