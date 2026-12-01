@@ -14,6 +14,19 @@ go run ./cmd/super-knowledge serve
 
 `seed` 从 [测试语料清单](../testdata/knowledge/manifest.json) 读取 6 份合成 Markdown，生成 16 块正文和 17 条索引记录。多出的一条是同一片段的生成问题索引。再次导入相同内容会复用原片段标识。文档有更新时，事务会切换当前版本，旧引用仍可定位授权范围内保存的原文。
 
+## 导入 Excel 并检查原表引用
+
+先在应用使用的 Python 中安装 DocReader 依赖，再从项目根目录启动服务。
+
+```powershell
+python -m pip install -r docreader/requirements.txt
+go run ./cmd/super-knowledge serve
+```
+
+在页面展开「导入 Excel」，选择同时启用了关键词和向量索引的知识库，以及 [订单样例工作簿](../testdata/workbooks/订单样例.xlsx)，表头行号填 1。问「O003 的金额和状态是什么」，点击引用可核对「7月」工作表第 5 行，并下载该版本的原文件。同一知识库中重新上传同名文件会更新该文档。Excel 按工作表和完整记录切块，默认字符预算沿用 `knowledge.chunk_runes`。
+
+通过 API 导入时，使用 `PUT /api/knowledge-bases/{library}/workbooks/{document}`，提交 multipart 字段 `file` 和可选的 `header_row`。用同一文档 ID 重新上传可发布新版本。设置了 `SK_API_TOKEN` 时继续使用 Bearer 令牌。语料清单也接受 `.xlsx`、`.xls` 和可选 `header_row`。可用 `SK_DOCREADER_PYTHON` 指定 Python 可执行文件，从项目根目录以外运行时用 `SK_DOCREADER_DIR` 指向存有 `docreader/` 的目录。
+
 ## 单独检查检索工具
 
 ```powershell
@@ -32,7 +45,7 @@ $env:SK_TEST_REDIS_URL = 'redis://127.0.0.1:6397/0'
 go test -count=1 -v ./...
 ```
 
-集成测试用独立租户导入同一份语料，覆盖检索两路召回、单路降级、版本更新、越权过滤、HTTP 流式答复、事件续接、引用、同会话追问、停止及 Redis 回源和滚动摘要。报销用例检查三次模型请求的消息数为 **2、4、6**，两条引用指向相邻的金额和适用条件原文。
+集成测试用独立租户导入样例语料。Excel 测试使用 220 字符预算，验证上传、Python 解析、3 个单层块、关键词和向量召回、原表引用及重新发布。Markdown 测试覆盖检索两路召回、单路降级、版本更新、越权过滤、HTTP 流式答复、事件续接、引用、同会话追问、停止及 Redis 回源和滚动摘要。报销用例检查三次模型请求的消息数为 **2、4、6**，两条引用指向相邻的金额和适用条件原文。
 
 ## 代码分层
 
