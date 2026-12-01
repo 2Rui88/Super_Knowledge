@@ -10,7 +10,7 @@ import (
 )
 
 const docJoin = `JOIN kb_documents d ON d.tenant_id=c.tenant_id AND d.library_id=c.library_id AND d.id=c.document_id`
-const chunkColumns = `c.id,c.library_id,c.document_id,c.version,c.title,c.section,c.body,c.ordinal,c.start_line,c.end_line`
+const chunkColumns = `c.id,c.library_id,c.document_id,c.version,c.title,c.section,c.body,c.ordinal,c.start_line,c.end_line,c.sheet,c.source_rows`
 const chunkScope = `c.tenant_id=@tenant AND c.library_id=ANY(@libraries) AND d.active
 	AND (cardinality(@documents::text[])=0 OR c.document_id=ANY(@documents))
 	AND (cardinality(@tags::text[])=0 OR d.tags && @tags)`
@@ -70,11 +70,25 @@ func (s Knowledge) readChunks(ctx context.Context, args pgx.NamedArgs, where str
 	return chunks, rows.Err()
 }
 
+func (s Knowledge) Workbook(ctx context.Context, scope kb.Scope, chunk kb.Chunk) (kb.Workbook, error) {
+	args := scopeArgs(scope)
+	args["id"] = chunk.ID
+	var book kb.Workbook
+	err := s.Pool.QueryRow(ctx, `SELECT w.filename,w.header_row,w.content
+		FROM kb_chunks c `+docJoin+` JOIN kb_workbooks w ON w.tenant_id=c.tenant_id
+			AND w.library_id=c.library_id AND w.document_id=c.document_id AND w.version=c.version
+		WHERE `+chunkScope+` AND c.id=@id`, args).Scan(&book.Filename, &book.HeaderRow, &book.Content)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = kb.ErrForbidden
+	}
+	return book, err
+}
+
 type scanner interface{ Scan(...any) error }
 
 func scanChunk(row scanner, chunk *kb.Chunk) error {
 	return row.Scan(&chunk.ID, &chunk.Library, &chunk.Document, &chunk.Version, &chunk.Title, &chunk.Section,
-		&chunk.Body, &chunk.Ordinal, &chunk.StartLine, &chunk.EndLine)
+		&chunk.Body, &chunk.Ordinal, &chunk.StartLine, &chunk.EndLine, &chunk.Sheet, &chunk.Rows)
 }
 
 func (s Knowledge) CurrentChunks(ctx context.Context, scope kb.Scope, ids []string) ([]kb.Chunk, error) {

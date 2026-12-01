@@ -27,7 +27,7 @@ func TestMMRReducesNearDuplicatePassages(t *testing.T) {
 }
 
 func TestChunkerKeepsSourceOrderAndFence(t *testing.T) {
-	chunks := split(Document{Library: "demo", ID: "doc", Title: "F", Markdown: "# Guide\n\n## Detail\n\nA.\n\nB.\n\n~~~txt\n# literal\n~~~\n"}, "v", 800)
+	chunks := splitMarkdown(Document{Library: "demo", ID: "doc", Title: "F", Markdown: "# Guide\n\n## Detail\n\nA.\n\nB.\n\n~~~txt\n# literal\n~~~\n"}, "v", 800)
 	if len(chunks) != 3 || chunks[0].StartLine != 5 || chunks[1].StartLine != 7 || chunks[2].StartLine != 9 ||
 		chunks[0].Section != "Guide / Detail" || chunks[2].Body != "~~~txt\n# literal\n~~~" {
 		t.Fatalf("unexpected chunks: %+v", chunks)

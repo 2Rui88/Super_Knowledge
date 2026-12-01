@@ -38,7 +38,7 @@ func execute(ctx context.Context, args []string) error {
 	switch command {
 	case "serve":
 	case "seed":
-		flags.StringVar(&path, "dir", "testdata/knowledge", "directory with manifest.json and Markdown documents")
+		flags.StringVar(&path, "dir", "testdata/knowledge", "directory with manifest.json and Markdown or Excel documents")
 	case "search":
 		flags.StringVar(&query, "query", "", "knowledge search query")
 		flags.StringVar(&mode, "mode", "hybrid", "hybrid, semantic, or keyword")

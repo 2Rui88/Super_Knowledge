@@ -22,7 +22,7 @@ func fuse(vector, keyword []Candidate, settings Settings) []Candidate {
 		for _, hit := range list {
 			hit.Score /= topKeyword
 			previous, exists := byID[hit.ChunkID]
-			if !exists || hit.Score > previous.Score {
+			if !exists || hit.Kind == "exact" || previous.Kind != "exact" && hit.Score > previous.Score {
 				byID[hit.ChunkID] = hit
 			}
 		}
@@ -40,6 +40,9 @@ func fuse(vector, keyword []Candidate, settings Settings) []Candidate {
 				if !ok {
 					fused = Candidate{ChunkID: hit.ChunkID, Kind: hit.Kind}
 				}
+				if hit.Kind == "exact" {
+					fused.Kind = hit.Kind
+				}
 				fused.Score += normalizer * weight / (settings.RRFConstant + 1 + float64(rank))
 				byID[hit.ChunkID] = fused
 			}
@@ -50,6 +53,9 @@ func fuse(vector, keyword []Candidate, settings Settings) []Candidate {
 		out = append(out, hit)
 	}
 	slices.SortFunc(out, func(a, b Candidate) int {
+		if exact := exactOrder(a.Kind, b.Kind); exact != 0 {
+			return exact
+		}
 		if score := cmp.Compare(b.Score, a.Score); score != 0 {
 			return score
 		}
@@ -58,7 +64,23 @@ func fuse(vector, keyword []Candidate, settings Settings) []Candidate {
 	return out
 }
 
+func exactOrder(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "exact" {
+		return -1
+	}
+	if b == "exact" {
+		return 1
+	}
+	return 0
+}
+
 func scoreOrder(a, b Hit) int {
+	if exact := exactOrder(a.MatchType, b.MatchType); exact != 0 {
+		return exact
+	}
 	if score := cmp.Compare(b.Score, a.Score); score != 0 {
 		return score
 	}
@@ -78,10 +100,13 @@ func selectMMR(hits []Hit, limit int, lambda float64) []Hit {
 			ordinal                    int
 		}{hit.Library, hit.Document, hit.Version, hit.Ordinal}
 		signature := strings.Join(strings.Fields(strings.ToLower(hit.Body)), " ")
-		if ids[hit.ID] || positions[position] || content[signature] {
+		if ids[hit.ID] || positions[position] || hit.Sheet == "" && content[signature] {
 			continue
 		}
-		ids[hit.ID], positions[position], content[signature] = true, true, true
+		ids[hit.ID], positions[position] = true, true
+		if hit.Sheet == "" {
+			content[signature] = true
+		}
 		dedup = append(dedup, hit)
 	}
 	terms := make([]map[string]bool, len(dedup))
@@ -102,7 +127,8 @@ func selectMMR(hits []Hit, limit int, lambda float64) []Hit {
 				similarity = max(similarity, jaccard(terms[i], prior))
 			}
 			score := lambda*hit.Score - (1-lambda)*similarity
-			if score > bestScore {
+			if best < 0 || (exactOrder(hit.MatchType, dedup[best].MatchType) < 0 ||
+				exactOrder(hit.MatchType, dedup[best].MatchType) == 0 && score > bestScore) {
 				best, bestScore = i, score
 			}
 		}

@@ -31,6 +31,9 @@ func (s Service) ReadAround(ctx context.Context, scope Scope, id string, adjacen
 	if err != nil {
 		return nil, err
 	}
+	if focus.Sheet != "" {
+		return []Chunk{focus}, nil
+	}
 	return s.Repository.AdjacentChunks(ctx, scope, focus, adjacent)
 }
 

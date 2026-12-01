@@ -47,12 +47,17 @@ func (s Knowledge) Publish(ctx context.Context, tenant string, document kb.Docum
 		return err
 	}
 	batch := &pgx.Batch{}
+	if book := document.Workbook; book != nil {
+		batch.Queue(`INSERT INTO kb_workbooks (tenant_id,library_id,document_id,version,filename,header_row,content)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+			tenant, document.Library, document.ID, version, book.Filename, book.HeaderRow, book.Content)
+	}
 	for _, chunk := range chunks {
 		batch.Queue(`INSERT INTO kb_chunks
-			(tenant_id,id,library_id,document_id,version,ordinal,title,section,body,start_line,end_line)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (tenant_id,id) DO NOTHING`,
+			(tenant_id,id,library_id,document_id,version,ordinal,title,section,body,start_line,end_line,sheet,source_rows)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13::integer[],'{}')) ON CONFLICT (tenant_id,id) DO NOTHING`,
 			tenant, chunk.ID, chunk.Library, chunk.Document, chunk.Version, chunk.Ordinal, chunk.Title,
-			chunk.Section, chunk.Body, chunk.StartLine, chunk.EndLine)
+			chunk.Section, chunk.Body, chunk.StartLine, chunk.EndLine, chunk.Sheet, chunk.Rows)
 	}
 	for _, entry := range entries {
 		var embedding any
@@ -60,11 +65,11 @@ func (s Knowledge) Publish(ctx context.Context, tenant string, document kb.Docum
 			embedding = vectorLiteral(entry.Vector)
 		}
 		batch.Queue(`INSERT INTO kb_index_entries
-			(tenant_id,knowledge_base_id,knowledge_id,chunk_id,source_id,source_type,content,embedding,embedding_model)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::vector,$9)
+			(tenant_id,knowledge_base_id,knowledge_id,chunk_id,source_id,source_type,content,embedding,embedding_model,exact_terms)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::vector,$9,$10)
 			ON CONFLICT (tenant_id,source_id,source_type) DO UPDATE SET
-			content=excluded.content,embedding=excluded.embedding,is_enabled=true`,
-			tenant, document.Library, document.ID, entry.ChunkID, entry.SourceID, entry.SourceType, entry.Text, embedding, model)
+			content=excluded.content,embedding=excluded.embedding,exact_terms=excluded.exact_terms,is_enabled=true`,
+			tenant, document.Library, document.ID, entry.ChunkID, entry.SourceID, entry.SourceType, entry.Text, embedding, model, nonNil(entry.ExactTerms))
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("publish chunks and index rows: %w", err)

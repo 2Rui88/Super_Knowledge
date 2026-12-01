@@ -25,6 +25,7 @@ type Service struct {
 	Repository Repository
 	Embedder   Embedder
 	Settings   Settings
+	DocReader  WorkbookParser
 }
 
 type Scope struct {
@@ -88,21 +89,25 @@ type Document struct {
 	Library   string           `json:"library"`
 	Title     string           `json:"title"`
 	Markdown  string           `json:"-"`
+	Workbook  *Workbook        `json:"-"`
 	Tags      []string         `json:"tags"`
 	Questions map[int][]string `json:"questions,omitempty"`
 }
 
 type Chunk struct {
-	ID        string `json:"chunk_id"`
-	Library   string `json:"knowledge_base_id"`
-	Document  string `json:"document_id"`
-	Version   string `json:"version"`
-	Title     string `json:"title"`
-	Section   string `json:"section,omitempty"`
-	Body      string `json:"content"`
-	Ordinal   int    `json:"chunk_index"`
-	StartLine int    `json:"start_line"`
-	EndLine   int    `json:"end_line"`
+	ID         string `json:"chunk_id"`
+	Library    string `json:"knowledge_base_id"`
+	Document   string `json:"document_id"`
+	Version    string `json:"version"`
+	Title      string `json:"title"`
+	Section    string `json:"section,omitempty"`
+	Body       string `json:"content"`
+	Ordinal    int    `json:"chunk_index"`
+	StartLine  int    `json:"start_line"`
+	EndLine    int    `json:"end_line"`
+	Sheet      string `json:"sheet,omitempty"`
+	Rows       []int  `json:"rows,omitempty"`
+	exactTerms []string
 }
 
 type Hit struct {
@@ -162,6 +167,7 @@ type IndexEntry struct {
 	SourceType string
 	Text       string
 	Vector     []float32
+	ExactTerms []string
 }
 
 type Repository interface {
@@ -170,6 +176,7 @@ type Repository interface {
 	EnsureLibrary(context.Context, string, Library) error
 	Publish(context.Context, string, Document, string, string, []Chunk, []IndexEntry) error
 	Keyword(context.Context, Scope, string, int) ([]Candidate, error)
+	Workbook(context.Context, Scope, Chunk) (Workbook, error)
 	Vector(context.Context, Scope, []float32, int, float64) ([]Candidate, error)
 	CurrentChunks(context.Context, Scope, []string) ([]Chunk, error)
 	Chunk(context.Context, Scope, string, bool) (Chunk, error)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"superknowledge/internal/kb"
 )
@@ -35,7 +36,8 @@ func Ingest(ctx context.Context, s Writer, embeddingModel, tenant, dir string) (
 		}
 		Documents []struct {
 			kb.Document
-			File string `json:"file"`
+			File      string `json:"file"`
+			HeaderRow int    `json:"header_row,omitempty"`
 		}
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, 1<<20))
@@ -64,7 +66,11 @@ func Ingest(ctx context.Context, s Writer, embeddingModel, tenant, dir string) (
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", item.File, err)
 		}
-		item.Markdown = string(payload)
+		if kb.IsExcel(item.File) {
+			item.Workbook = &kb.Workbook{Filename: filepath.Base(item.File), Content: payload, HeaderRow: item.HeaderRow}
+		} else {
+			item.Markdown = string(payload)
+		}
 		result, err := s.Ingest(ctx, tenant, item.Document)
 		if err != nil {
 			return nil, fmt.Errorf("ingest %s: %w", item.ID, err)

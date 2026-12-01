@@ -38,6 +38,21 @@ CREATE TABLE IF NOT EXISTS kb_chunks (
     FOREIGN KEY (tenant_id, library_id, document_id) REFERENCES kb_documents (tenant_id, library_id, id)
 );
 
+ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS sheet text NOT NULL DEFAULT '';
+ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS source_rows integer[] NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS kb_workbooks (
+    tenant_id text NOT NULL,
+    library_id text NOT NULL,
+    document_id text NOT NULL,
+    version text NOT NULL,
+    filename text NOT NULL,
+    header_row integer NOT NULL,
+    content bytea NOT NULL,
+    PRIMARY KEY (tenant_id, library_id, document_id, version),
+    FOREIGN KEY (tenant_id, library_id, document_id) REFERENCES kb_documents (tenant_id, library_id, id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS kb_index_entries (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id text NOT NULL,
@@ -53,6 +68,10 @@ CREATE TABLE IF NOT EXISTS kb_index_entries (
     UNIQUE (tenant_id, source_id, source_type),
     FOREIGN KEY (tenant_id, chunk_id) REFERENCES kb_chunks (tenant_id, id)
 );
+
+ALTER TABLE kb_index_entries ADD COLUMN IF NOT EXISTS exact_terms text[] NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS kb_exact_terms_idx ON kb_index_entries USING gin (exact_terms)
+    WHERE is_enabled AND source_type='chunk';
 
 CREATE INDEX IF NOT EXISTS kb_search_scope_idx
     ON kb_index_entries (tenant_id, knowledge_base_id, knowledge_id) WHERE is_enabled;

@@ -8,12 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
-	"unicode"
 )
-
-var heading = regexp.MustCompile(`^(#{1,6})[ \t]+(.+)$`)
 
 type IngestResult struct {
 	Document  string `json:"document"`
@@ -25,75 +21,6 @@ type IngestResult struct {
 func fingerprint(text string) string {
 	digest := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(digest[:])
-}
-
-func split(document Document, version string, chunkRunes int) []Chunk {
-	var chunks []Chunk
-	var outline [6]string
-	var lines []string
-	start := 0
-	flush := func(end int) {
-		if len(lines) == 0 {
-			return
-		}
-		section := strings.Join(nonempty(outline[:]), " / ")
-		body := []rune(strings.Join(lines, "\n"))
-		for len(body) > 0 {
-			cut := min(len(body), chunkRunes)
-			if cut < len(body) {
-				for i := cut - 1; i > cut/2; i-- {
-					if unicode.IsSpace(body[i]) || strings.ContainsRune("。？！；", body[i]) {
-						cut = i + 1
-						break
-					}
-				}
-			}
-			part := strings.TrimSpace(string(body[:cut]))
-			body = body[cut:]
-			if part == "" {
-				continue
-			}
-			ordinal := len(chunks) + 1
-			id := fingerprint(fmt.Sprintf("%s\x00%s\x00%s\x00%d", document.Library, document.ID, version, ordinal))
-			chunks = append(chunks, Chunk{
-				ID: id, Library: document.Library, Document: document.ID, Version: version,
-				Title: document.Title, Section: section, Body: part, Ordinal: ordinal, StartLine: start, EndLine: end,
-			})
-		}
-		lines = nil
-	}
-	inFence := false
-	var fence byte
-	rawLines := strings.Split(strings.ReplaceAll(document.Markdown, "\r\n", "\n"), "\n")
-	for index, raw := range rawLines {
-		trimmed := strings.TrimSpace(raw)
-		if strings.HasPrefix(trimmed, "\x60\x60\x60") || strings.HasPrefix(trimmed, "~~~") {
-			if !inFence {
-				inFence, fence = true, trimmed[0]
-			} else if fence == trimmed[0] {
-				inFence = false
-			}
-		}
-		if !inFence {
-			if match := heading.FindStringSubmatch(trimmed); match != nil {
-				flush(index)
-				level := len(match[1]) - 1
-				outline[level] = strings.TrimSpace(match[2])
-				clear(outline[level+1:])
-				continue
-			}
-			if trimmed == "" {
-				flush(index)
-				continue
-			}
-		}
-		if len(lines) == 0 {
-			start = index + 1
-		}
-		lines = append(lines, raw)
-	}
-	flush(len(rawLines))
-	return chunks
 }
 
 func nonempty(values []string) []string {
@@ -115,12 +42,28 @@ func (s Service) EnsureLibrary(ctx context.Context, tenant string, library Libra
 }
 
 func (s Service) Ingest(ctx context.Context, tenant string, document Document) (IngestResult, error) {
-	if document.ID == "" || document.Library == "" || strings.TrimSpace(document.Title) == "" || strings.TrimSpace(document.Markdown) == "" {
-		return IngestResult{}, errors.New("document id, library, title and markdown are required")
+	if document.ID == "" || document.Library == "" || strings.TrimSpace(document.Title) == "" {
+		return IngestResult{}, errors.New("document id, library and title are required")
 	}
-	model, err := s.Repository.LibraryEmbeddingModel(ctx, tenant, document.Library)
-	if err != nil {
-		return IngestResult{}, fmt.Errorf("load library for ingest: %w", err)
+	if document.Workbook == nil && strings.TrimSpace(document.Markdown) == "" {
+		return IngestResult{}, errors.New("markdown is required")
+	}
+	var model string
+	if document.Workbook == nil {
+		var err error
+		model, err = s.Repository.LibraryEmbeddingModel(ctx, tenant, document.Library)
+		if err != nil {
+			return IngestResult{}, fmt.Errorf("load library for ingest: %w", err)
+		}
+	} else {
+		libraries, err := s.Libraries(ctx, Scope{Tenant: tenant, Libraries: []string{document.Library}})
+		if err != nil {
+			return IngestResult{}, fmt.Errorf("load library for Excel ingest: %w", err)
+		}
+		if len(libraries) == 0 || !libraries[0].Keyword || libraries[0].EmbeddingModel == "" {
+			return IngestResult{}, ErrWorkbookIndexes
+		}
+		model = libraries[0].EmbeddingModel
 	}
 	extra, err := json.Marshal(document.Questions)
 	if err != nil {
@@ -133,7 +76,30 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 		source = fmt.Sprintf("%s\x00chunk-runes=%d", source, s.Settings.ChunkRunes)
 	}
 	version := fingerprint(source)
-	chunks := split(document, version, s.Settings.ChunkRunes)
+	var chunks []Chunk
+	if document.Workbook == nil {
+		chunks = splitMarkdown(document, version, s.Settings.ChunkRunes)
+	} else {
+		book := *document.Workbook
+		if book.HeaderRow == 0 {
+			book.HeaderRow = 1
+		}
+		if !IsExcel(book.Filename) || len(book.Content) == 0 || len(book.Content) > MaxWorkbookBytes ||
+			book.HeaderRow < 1 || book.HeaderRow > 1048576 || len(document.Questions) > 0 {
+			return IngestResult{}, ErrInvalidWorkbook
+		}
+		document.Workbook = &book
+		records, err := s.parseWorkbook(ctx, book)
+		if err != nil {
+			return IngestResult{}, err
+		}
+		version = fingerprint(fmt.Sprintf("excel-v1\x00%s\x00%s\x00%d\x00%d\x00%s",
+			document.Title, book.Filename, book.HeaderRow, s.Settings.ChunkRunes, fingerprint(string(book.Content))))
+		chunks = splitExcel(document, version, records, s.Settings.ChunkRunes)
+		if len(chunks) == 0 {
+			return IngestResult{}, fmt.Errorf("%w: workbook has no indexable rows", ErrInvalidWorkbook)
+		}
+	}
 	if len(chunks) == 0 {
 		return IngestResult{}, errors.New("document has no indexable content")
 	}
@@ -145,7 +111,10 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 	entries := make([]IndexEntry, 0, len(chunks))
 	for _, chunk := range chunks {
 		text := strings.Join(nonempty([]string{chunk.Title, chunk.Section, chunk.Body}), "\n")
-		entries = append(entries, IndexEntry{ChunkID: chunk.ID, SourceID: chunk.ID, SourceType: "chunk", Text: text})
+		if chunk.Sheet != "" {
+			text = document.Workbook.Filename + "\n工作表: " + chunk.Sheet + "\n\n" + chunk.Body
+		}
+		entries = append(entries, IndexEntry{ChunkID: chunk.ID, SourceID: chunk.ID, SourceType: "chunk", Text: text, ExactTerms: chunk.exactTerms})
 		for index, question := range document.Questions[chunk.Ordinal] {
 			if strings.TrimSpace(question) != "" {
 				entries = append(entries, IndexEntry{ChunkID: chunk.ID, SourceID: fmt.Sprintf("%s-%d", chunk.ID, index), SourceType: "question", Text: question})

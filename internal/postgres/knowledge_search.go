@@ -34,7 +34,38 @@ const entryScope = `i.tenant_id=@tenant AND i.knowledge_base_id=ANY(@libraries) 
 func (s Knowledge) Keyword(ctx context.Context, scope kb.Scope, query string, limit int) ([]kb.Candidate, error) {
 	args := scopeArgs(scope)
 	args["query"], args["limit"] = query, limit
-	return recall(ctx, s.Pool, `SELECT i.chunk_id,paradedb.score(i.id)::double precision AS score
+	if terms := kb.ExactQueryTerms(query); len(terms) > 0 {
+		exactArgs := scopeArgs(scope)
+		exactArgs["terms"], exactArgs["limit"] = terms, limit
+		exact, err := recall(ctx, s.Pool, `SELECT i.chunk_id,1::double precision AS score
+			FROM kb_index_entries i WHERE i.source_type='chunk' AND i.exact_terms && @terms AND `+entryScope+
+			` ORDER BY i.id LIMIT @limit`, exactArgs, "exact")
+		if err != nil || len(exact) == limit {
+			return exact, err
+		}
+		keyword, err := keywordRecall(ctx, s.Pool, args)
+		if len(exact) == 0 {
+			return keyword, err
+		}
+		seen := make(map[string]bool, len(exact))
+		for _, hit := range exact {
+			seen[hit.ChunkID] = true
+		}
+		for _, hit := range keyword {
+			if !seen[hit.ChunkID] {
+				exact = append(exact, hit)
+			}
+			if len(exact) == limit {
+				break
+			}
+		}
+		return exact, nil
+	}
+	return keywordRecall(ctx, s.Pool, args)
+}
+
+func keywordRecall(ctx context.Context, pool recallReader, args pgx.NamedArgs) ([]kb.Candidate, error) {
+	return recall(ctx, pool, `SELECT i.chunk_id,paradedb.score(i.id)::double precision AS score
 		FROM kb_index_entries i WHERE i.content ||| @query AND `+entryScope+
 		` ORDER BY score DESC,i.id LIMIT @limit`, args, "keyword")
 }

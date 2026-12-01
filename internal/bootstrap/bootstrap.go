@@ -13,6 +13,7 @@ import (
 	"superknowledge/internal/corpus"
 	"superknowledge/internal/db"
 	"superknowledge/internal/demo"
+	"superknowledge/internal/docreader"
 	"superknowledge/internal/httpapp"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/memory"
@@ -59,7 +60,7 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 			HTTP: &http.Client{Timeout: options.Timeout}}
 	}
 	return &Application{settings: settings, close: pool.Close, chat: chat, modelName: modelName,
-		knowledge: kb.Service{Repository: postgres.Knowledge{Pool: pool}, Embedder: embeddings, Settings: settings.Knowledge},
+		knowledge: kb.Service{Repository: postgres.Knowledge{Pool: pool}, Embedder: embeddings, Settings: settings.Knowledge, DocReader: docreader.Reader{}},
 		runs:      postgres.Runs{Pool: pool}}, nil
 }
 
