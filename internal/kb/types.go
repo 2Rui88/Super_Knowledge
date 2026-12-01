@@ -4,17 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
-	"strings"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	Dimensions       = 384
-	DefaultLimit     = 10
-	ToolOutputBudget = 24_000
+	Dimensions = 384
 )
 
 var (
@@ -28,9 +21,10 @@ type Embedder interface {
 	Embed(context.Context, []string) ([][]float32, error)
 }
 
-type Store struct {
-	Pool     *pgxpool.Pool
-	Embedder Embedder
+type Service struct {
+	Repository Repository
+	Embedder   Embedder
+	Settings   Settings
 }
 
 type Scope struct {
@@ -40,22 +34,46 @@ type Scope struct {
 	Tags      []string `json:"tags,omitempty"`
 }
 
-func (s Scope) permits(lib string) bool {
-	return s.Tenant != "" && slices.Contains(s.Libraries, lib)
+// AllowsLibraries checks the tenant and the complete requested library set.
+func (s Scope) AllowsLibraries(tenant string, libraries []string) bool {
+	if s.Tenant == "" || s.Tenant != tenant || len(libraries) == 0 {
+		return false
+	}
+	for _, id := range libraries {
+		if !slices.Contains(s.Libraries, id) {
+			return false
+		}
+	}
+	return true
 }
 
-func (s Scope) filters() pgx.NamedArgs {
-	return pgx.NamedArgs{
-		"tenant": s.Tenant, "libraries": s.Libraries,
-		"documents": nonNil(s.Documents), "tags": nonNil(s.Tags),
+func (s Scope) NarrowLibraries(requested []string) (Scope, error) {
+	if len(requested) == 0 {
+		requested = s.Libraries
 	}
+	if !s.AllowsLibraries(s.Tenant, requested) {
+		return Scope{}, ErrForbidden
+	}
+	s.Libraries = nil
+	for _, id := range requested {
+		if !slices.Contains(s.Libraries, id) {
+			s.Libraries = append(s.Libraries, id)
+		}
+	}
+	return s, nil
 }
 
-func nonNil(values []string) []string {
-	if values == nil {
-		return []string{}
+func (s Scope) IntersectLibraries(allowed Scope) Scope {
+	selected := []string{}
+	if s.Tenant == allowed.Tenant {
+		for _, id := range s.Libraries {
+			if slices.Contains(allowed.Libraries, id) {
+				selected = append(selected, id)
+			}
+		}
 	}
-	return values
+	s.Libraries = selected
+	return s
 }
 
 type Library struct {
@@ -117,15 +135,48 @@ type Branch struct {
 	Hydrated    int      `json:"hydrated"`
 }
 
-func VectorLiteral(vector []float32) string {
-	var buffer strings.Builder
-	buffer.WriteByte('[')
-	for i, value := range vector {
-		if i != 0 {
-			buffer.WriteByte(',')
-		}
-		buffer.WriteString(strconv.FormatFloat(float64(value), 'g', -1, 32))
-	}
-	buffer.WriteByte(']')
-	return buffer.String()
+type Settings struct {
+	DefaultLimit     int     `yaml:"default_limit"`
+	Matches          int     `yaml:"matches"`
+	RecallMultiplier int     `yaml:"recall_multiplier"`
+	RecallLimit      int     `yaml:"recall_limit"`
+	GroupConcurrency int     `yaml:"group_concurrency"`
+	VectorThreshold  float64 `yaml:"vector_threshold"`
+	RRFConstant      float64 `yaml:"rrf_constant"`
+	VectorWeight     float64 `yaml:"vector_weight"`
+	KeywordWeight    float64 `yaml:"keyword_weight"`
+	MMRLambda        float64 `yaml:"mmr_lambda"`
+	ChunkRunes       int     `yaml:"chunk_runes"`
+	EmbeddingBatch   int     `yaml:"embedding_batch"`
+}
+
+type Candidate struct {
+	ChunkID string
+	Score   float64
+	Kind    string
+}
+
+type IndexEntry struct {
+	ChunkID    string
+	SourceID   string
+	SourceType string
+	Text       string
+	Vector     []float32
+}
+
+type Repository interface {
+	Libraries(context.Context, Scope) ([]Library, error)
+	LibraryEmbeddingModel(context.Context, string, string) (string, error)
+	EnsureLibrary(context.Context, string, Library) error
+	Publish(context.Context, string, Document, string, string, []Chunk, []IndexEntry) error
+	Keyword(context.Context, Scope, string, int) ([]Candidate, error)
+	Vector(context.Context, Scope, []float32, int, float64) ([]Candidate, error)
+	CurrentChunks(context.Context, Scope, []string) ([]Chunk, error)
+	Chunk(context.Context, Scope, string, bool) (Chunk, error)
+	AdjacentChunks(context.Context, Scope, Chunk, int) ([]Chunk, error)
+	ReadDocument(context.Context, Scope, DocumentRef, ReadArgs) ([]Chunk, error)
+}
+
+func (s Service) Libraries(ctx context.Context, scope Scope) ([]Library, error) {
+	return s.Repository.Libraries(ctx, scope)
 }

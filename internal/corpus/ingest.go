@@ -1,4 +1,4 @@
-package kb
+package corpus
 
 import (
 	"context"
@@ -6,9 +6,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"superknowledge/internal/kb"
 )
 
-func (s Store) IngestCorpus(ctx context.Context, tenant, dir string) ([]IngestResult, error) {
+type Writer interface {
+	EnsureLibrary(context.Context, string, kb.Library) error
+	Ingest(context.Context, string, kb.Document) (kb.IngestResult, error)
+}
+
+func Ingest(ctx context.Context, s Writer, embeddingModel, tenant, dir string) ([]kb.IngestResult, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -27,7 +34,7 @@ func (s Store) IngestCorpus(ctx context.Context, tenant, dir string) ([]IngestRe
 			Vector  bool
 		}
 		Documents []struct {
-			Document
+			kb.Document
 			File string `json:"file"`
 		}
 	}
@@ -40,18 +47,18 @@ func (s Store) IngestCorpus(ctx context.Context, tenant, dir string) ([]IngestRe
 		return nil, fmt.Errorf("corpus needs libraries and documents")
 	}
 	for _, lib := range corpus.Libraries {
-		d := Library{ID: lib.ID, Name: lib.Name, Keyword: lib.Keyword}
+		d := kb.Library{ID: lib.ID, Name: lib.Name, Keyword: lib.Keyword}
 		if lib.Vector {
-			if s.Embedder == nil {
+			if embeddingModel == "" {
 				return nil, fmt.Errorf("library %s requires an embedding adapter", lib.ID)
 			}
-			d.EmbeddingModel = s.Embedder.ID()
+			d.EmbeddingModel = embeddingModel
 		}
 		if err := s.EnsureLibrary(ctx, tenant, d); err != nil {
 			return nil, fmt.Errorf("register %s: %w", lib.ID, err)
 		}
 	}
-	results := make([]IngestResult, 0, len(corpus.Documents))
+	results := make([]kb.IngestResult, 0, len(corpus.Documents))
 	for _, item := range corpus.Documents {
 		payload, err := root.ReadFile(item.File)
 		if err != nil {

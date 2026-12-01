@@ -1,0 +1,259 @@
+package config
+
+import (
+	"bytes"
+	_ "embed"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"superknowledge/internal/agent"
+	"superknowledge/internal/kb"
+	"superknowledge/internal/memory"
+	"superknowledge/internal/worker"
+
+	"gopkg.in/yaml.v3"
+)
+
+const ProjectFile = "config/application.yaml"
+
+//go:embed application.yaml
+var defaults []byte
+
+type Identity struct {
+	Tenant           string   `yaml:"tenant"`
+	Actor            string   `yaml:"actor"`
+	Agent            string   `yaml:"agent"`
+	AllowedLibraries []string `yaml:"allowed_libraries"`
+}
+
+type HTTP struct {
+	Address           string        `yaml:"address"`
+	Token             string        `yaml:"-"`
+	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
+	IdleTimeout       time.Duration `yaml:"idle_timeout"`
+	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
+	StreamPoll        time.Duration `yaml:"stream_poll"`
+	StreamHeartbeat   time.Duration `yaml:"stream_heartbeat"`
+}
+
+type Database struct {
+	URL          string        `yaml:"url"`
+	SetupTimeout time.Duration `yaml:"setup_timeout"`
+}
+
+type Redis struct {
+	URL              string        `yaml:"url"`
+	OperationTimeout time.Duration `yaml:"operation_timeout"`
+	HistoryTTL       time.Duration `yaml:"history_ttl"`
+	SummaryTTL       time.Duration `yaml:"summary_ttl"`
+}
+
+type Model struct {
+	Name    string        `yaml:"name"`
+	BaseURL string        `yaml:"base_url"`
+	Timeout time.Duration `yaml:"timeout"`
+	APIKey  string        `yaml:"-"`
+}
+
+type Models struct {
+	Chat      Model `yaml:"chat"`
+	Embedding Model `yaml:"embedding"`
+}
+
+type Settings struct {
+	Identity  Identity        `yaml:"identity"`
+	HTTP      HTTP            `yaml:"http"`
+	Database  Database        `yaml:"database"`
+	Redis     Redis           `yaml:"redis"`
+	Models    Models          `yaml:"models"`
+	Agent     agent.Settings  `yaml:"agent"`
+	Worker    worker.Settings `yaml:"worker"`
+	Knowledge kb.Settings     `yaml:"knowledge"`
+	Memory    memory.Settings `yaml:"memory"`
+}
+
+func Defaults() (Settings, error) {
+	var settings Settings
+	if err := decode(defaults, &settings); err != nil {
+		return Settings{}, fmt.Errorf("load built-in configuration: %w", err)
+	}
+	return settings, nil
+}
+
+func Load(path string) (Settings, error) {
+	settings, err := Defaults()
+	if err != nil {
+		return Settings{}, err
+	}
+	if path == "" {
+		path = strings.TrimSpace(os.Getenv("SK_CONFIG"))
+	}
+	optional := path == ""
+	if optional {
+		path = ProjectFile
+	}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if err := decode(data, &settings); err != nil {
+			return Settings{}, fmt.Errorf("load %s: %w", path, err)
+		}
+	case optional && errors.Is(err, os.ErrNotExist):
+	default:
+		return Settings{}, fmt.Errorf("load %s: %w", path, err)
+	}
+	if err := settings.loadEnvironment(); err != nil {
+		return Settings{}, err
+	}
+	if err := settings.Validate(); err != nil {
+		return Settings{}, err
+	}
+	return settings, nil
+}
+
+func decode(data []byte, settings *Settings) error {
+	d := yaml.NewDecoder(bytes.NewReader(data))
+	d.KnownFields(true)
+	if err := d.Decode(settings); err != nil {
+		return err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return errors.New("the configuration file must contain one YAML document")
+	}
+	return nil
+}
+
+func (s *Settings) loadEnvironment() error {
+	for _, field := range []struct {
+		key    string
+		target *string
+	}{
+		{"SK_TENANT", &s.Identity.Tenant}, {"SK_ACTOR", &s.Identity.Actor}, {"SK_AGENT", &s.Identity.Agent},
+		{"SK_ADDR", &s.HTTP.Address}, {"SK_DATABASE_URL", &s.Database.URL}, {"SK_REDIS_URL", &s.Redis.URL},
+		{"SK_MODEL_BASE_URL", &s.Models.Chat.BaseURL}, {"SK_EMBEDDING_BASE_URL", &s.Models.Embedding.BaseURL},
+	} {
+		if value := strings.TrimSpace(os.Getenv(field.key)); value != "" {
+			*field.target = value
+		}
+	}
+	for _, field := range []struct {
+		key    string
+		target *string
+	}{
+		{"SK_CHAT_MODEL", &s.Models.Chat.Name}, {"SK_EMBEDDING_MODEL", &s.Models.Embedding.Name},
+		{"SK_MODEL_API_KEY", &s.Models.Chat.APIKey}, {"SK_EMBEDDING_API_KEY", &s.Models.Embedding.APIKey},
+		{"SK_API_TOKEN", &s.HTTP.Token},
+	} {
+		if value, found := os.LookupEnv(field.key); found {
+			*field.target = strings.TrimSpace(value)
+		}
+	}
+	if s.Models.Embedding.APIKey == "" {
+		s.Models.Embedding.APIKey = s.Models.Chat.APIKey
+	}
+	if s.Models.Embedding.BaseURL == "" {
+		s.Models.Embedding.BaseURL = s.Models.Chat.BaseURL
+	}
+	if value := strings.TrimSpace(os.Getenv("SK_ALLOWED_LIBRARIES")); value != "" {
+		s.Identity.AllowedLibraries = SplitList(value)
+	}
+	for _, field := range []struct {
+		key    string
+		target *int
+	}{
+		{"SK_CONTEXT_TOKENS", &s.Agent.ContextWindow}, {"SK_OUTPUT_TOKENS", &s.Agent.MaxOutput},
+	} {
+		if value := os.Getenv(field.key); value != "" {
+			number, err := strconv.Atoi(value)
+			if err != nil || number <= 0 {
+				return fmt.Errorf("%s must be a positive integer", field.key)
+			}
+			*field.target = number
+		}
+	}
+	return nil
+}
+
+func SplitList(value string) []string {
+	var result []string
+	for _, item := range strings.Split(value, ",") {
+		item = strings.TrimSpace(item)
+		if item != "" && !slices.Contains(result, item) {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+func (s Settings) Validate() error {
+	if s.Identity.Tenant == "" || s.Identity.Actor == "" || s.Identity.Agent == "" || len(s.Identity.AllowedLibraries) == 0 {
+		return errors.New("identity requires tenant, actor, agent, and at least one allowed library")
+	}
+	if s.Database.URL == "" || s.Redis.URL == "" {
+		return errors.New("database.url and redis.url are required")
+	}
+	if _, _, err := net.SplitHostPort(s.HTTP.Address); err != nil {
+		return fmt.Errorf("http.address: %w", err)
+	}
+	for _, entry := range []struct {
+		name  string
+		value Model
+	}{{"chat", s.Models.Chat}, {"embedding", s.Models.Embedding}} {
+		if entry.value.Name == "" {
+			continue
+		}
+		u, err := url.Parse(entry.value.BaseURL)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return fmt.Errorf("models.%s.base_url must be an HTTP or HTTPS URL", entry.name)
+		}
+	}
+	for _, field := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"http.read_header_timeout", s.HTTP.ReadHeaderTimeout}, {"http.idle_timeout", s.HTTP.IdleTimeout},
+		{"http.shutdown_timeout", s.HTTP.ShutdownTimeout}, {"http.stream_poll", s.HTTP.StreamPoll},
+		{"http.stream_heartbeat", s.HTTP.StreamHeartbeat}, {"database.setup_timeout", s.Database.SetupTimeout},
+		{"redis.operation_timeout", s.Redis.OperationTimeout}, {"models.chat.timeout", s.Models.Chat.Timeout},
+		{"models.embedding.timeout", s.Models.Embedding.Timeout}, {"agent.tool_timeout", s.Agent.ToolTimeout},
+		{"worker.poll_interval", s.Worker.PollInterval}, {"worker.maintenance_interval", s.Worker.MaintenanceInterval},
+		{"worker.run_timeout", s.Worker.RunTimeout}, {"worker.stale_grace", s.Worker.StaleGrace},
+		{"worker.summary_timeout", s.Worker.SummaryTimeout}, {"worker.persist_timeout", s.Worker.PersistTimeout},
+	} {
+		if field.value <= 0 {
+			return fmt.Errorf("%s must be a positive duration", field.name)
+		}
+	}
+	if s.Redis.HistoryTTL < time.Second || s.Redis.SummaryTTL < time.Second {
+		return errors.New("redis TTL values must be at least one second")
+	}
+	if s.Agent.MaxRounds < 1 || s.Agent.ContextWindow < 1 || s.Agent.MaxOutput < 1 || s.Agent.ToolOutputBudget < 256 {
+		return errors.New("invalid agent round, token or tool output limits")
+	}
+	k, m := s.Knowledge, s.Memory
+	if k.DefaultLimit < 1 || k.DefaultLimit > 30 || k.Matches < 1 || k.Matches > 500 ||
+		k.RecallMultiplier < 1 || k.RecallMultiplier > 500 || k.RecallLimit < 1 || k.RecallLimit > 500 ||
+		k.GroupConcurrency < 1 || k.ChunkRunes < 1 || k.EmbeddingBatch < 1 ||
+		!inRange(k.VectorThreshold, -1, 1) || !inRange(k.MMRLambda, 0, 1) ||
+		!inRange(k.RRFConstant, 0, math.MaxFloat64) || !inRange(k.VectorWeight, 0, 1) ||
+		!inRange(k.KeywordWeight, 0, 1) || k.VectorWeight+k.KeywordWeight == 0 {
+		return errors.New("invalid knowledge retrieval, fusion or indexing settings")
+	}
+	if m.RecentCount < 1 || m.HistoryTokens < 1 || m.SummaryTokens < 1 || m.SummaryInput <= m.SummaryTokens ||
+		m.SummaryThreshold < 1 || s.Worker.Concurrency < 1 {
+		return errors.New("invalid memory budget, summary threshold, or worker concurrency")
+	}
+	return nil
+}
+
+func inRange(value, min, max float64) bool { return value >= min && value <= max }

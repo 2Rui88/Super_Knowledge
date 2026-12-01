@@ -11,26 +11,43 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"superknowledge/internal/agent"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/run"
 )
 
+type Runs interface {
+	Start(context.Context, run.Key, string, string, kb.Scope) (run.Run, bool, error)
+	Get(context.Context, string, string, string, string) (run.Run, error)
+	Finish(context.Context, run.Run, run.Outcome) ([]run.Record, error)
+	Citation(context.Context, string, string, string, string) (string, kb.Scope, error)
+	CitationList(context.Context, string) ([]map[string]string, error)
+	Events(context.Context, string, int64) ([]run.Event, error)
+}
+
+type Knowledge interface {
+	Libraries(context.Context, kb.Scope) ([]kb.Library, error)
+	Chunk(context.Context, kb.Scope, string, bool) (kb.Chunk, error)
+}
+
+type Stopper interface{ Cancel(string) }
+
 type App struct {
-	Store     run.Store
-	Knowledge kb.Store
-	Worker    *agent.Worker
-	Principal run.Key
-	Libraries []string
-	Token     string
-	ModelName string
-	Log       *slog.Logger
+	Store           Runs
+	Knowledge       Knowledge
+	Worker          Stopper
+	Principal       run.Key
+	Libraries       []string
+	Token           string
+	ModelName       string
+	Log             *slog.Logger
+	Ping            func(context.Context) error
+	StreamPoll      time.Duration
+	StreamHeartbeat time.Duration
 }
 
 //go:embed index.html
@@ -48,7 +65,7 @@ func (a App) Handler() http.Handler {
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", script) })
 	mux.HandleFunc("GET /styles.css", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/css;charset=utf-8", styles) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		if err := a.Store.Pool.Ping(r.Context()); err != nil {
+		if err := a.Ping(r.Context()); err != nil {
 			respond(w, 503, map[string]string{"status": "unavailable"})
 			return
 		}
@@ -121,18 +138,10 @@ func (a App) start(w http.ResponseWriter, r *http.Request) {
 		respond(w, 400, map[string]string{"error": "请检查问题、会话 ID、请求 ID 和资料范围。"})
 		return
 	}
-	scope := a.baseScope()
-	if len(req.Libraries) > 0 {
-		scope.Libraries = []string{}
-		for _, id := range req.Libraries {
-			if !slices.Contains(a.Libraries, id) {
-				a.failure(w, kb.ErrForbidden)
-				return
-			}
-			if !slices.Contains(scope.Libraries, id) {
-				scope.Libraries = append(scope.Libraries, id)
-			}
-		}
+	scope, err := a.baseScope().NarrowLibraries(req.Libraries)
+	if err != nil {
+		a.failure(w, err)
+		return
 	}
 	scope.Documents, scope.Tags = req.Documents, req.Tags
 	running, created, err := a.Store.Start(r.Context(), key, req.ClientID, req.Question, scope)
@@ -152,10 +161,8 @@ func (a App) authRun(ctx context.Context, id string) (run.Run, error) {
 	if err != nil {
 		return r, err
 	}
-	for _, lib := range r.Scope.Libraries {
-		if !slices.Contains(a.Libraries, lib) {
-			return run.Run{}, run.ErrNotFound
-		}
+	if !a.baseScope().AllowsLibraries(r.Scope.Tenant, r.Scope.Libraries) {
+		return run.Run{}, run.ErrNotFound
 	}
 	return r, nil
 }
@@ -207,13 +214,7 @@ func (a App) citation(w http.ResponseWriter, r *http.Request) {
 		a.failure(w, err)
 		return
 	}
-	allowed := []string{}
-	for _, lib := range scope.Libraries {
-		if slices.Contains(a.Libraries, lib) {
-			allowed = append(allowed, lib)
-		}
-	}
-	scope.Libraries = allowed
+	scope = scope.IntersectLibraries(a.baseScope())
 	chunk, err := a.Knowledge.Chunk(r.Context(), scope, id, false)
 	if err != nil {
 		a.failure(w, err)
@@ -250,8 +251,8 @@ func (a App) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
-	tick := time.NewTicker(180 * time.Millisecond)
-	ping := time.NewTicker(10 * time.Second)
+	tick := time.NewTicker(a.StreamPoll)
+	ping := time.NewTicker(a.StreamHeartbeat)
 	defer tick.Stop()
 	defer ping.Stop()
 	for {

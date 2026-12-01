@@ -11,11 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-
-	"github.com/jackc/pgx/v5"
 )
-
-const chunkRunes = 800
 
 var heading = regexp.MustCompile(`^(#{1,6})[ \t]+(.+)$`)
 
@@ -31,7 +27,7 @@ func fingerprint(text string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func split(document Document, version string) []Chunk {
+func split(document Document, version string, chunkRunes int) []Chunk {
 	var chunks []Chunk
 	var outline [6]string
 	var lines []string
@@ -110,47 +106,34 @@ func nonempty(values []string) []string {
 	return result
 }
 
-func (s Store) EnsureLibrary(ctx context.Context, tenant string, library Library) error {
+func (s Service) EnsureLibrary(ctx context.Context, tenant string, library Library) error {
 	if tenant == "" || library.ID == "" || strings.TrimSpace(library.Name) == "" ||
 		(!library.Keyword && library.EmbeddingModel == "") {
 		return errors.New("invalid library configuration")
 	}
-	tag, err := s.Pool.Exec(ctx, `
-		INSERT INTO kb_libraries (tenant_id,id,name,keyword_enabled,embedding_model)
-		VALUES ($1,$2,$3,$4,$5)
-		ON CONFLICT (tenant_id,id) DO UPDATE SET name=excluded.name
-		WHERE kb_libraries.keyword_enabled=excluded.keyword_enabled
-			AND kb_libraries.embedding_model=excluded.embedding_model`,
-		tenant, library.ID, library.Name, library.Keyword, library.EmbeddingModel)
-	if err == nil && tag.RowsAffected() == 0 {
-		return errors.New("changing an existing library's index configuration requires rebuilding that library")
-	}
-	return err
+	return s.Repository.EnsureLibrary(ctx, tenant, library)
 }
 
-type indexEntry struct {
-	chunk  string
-	source string
-	kind   string
-	text   string
-	vector any
-}
-
-func (s Store) Ingest(ctx context.Context, tenant string, document Document) (IngestResult, error) {
+func (s Service) Ingest(ctx context.Context, tenant string, document Document) (IngestResult, error) {
 	if document.ID == "" || document.Library == "" || strings.TrimSpace(document.Title) == "" || strings.TrimSpace(document.Markdown) == "" {
 		return IngestResult{}, errors.New("document id, library, title and markdown are required")
 	}
-	var model string
-	if err := s.Pool.QueryRow(ctx, "SELECT embedding_model FROM kb_libraries WHERE tenant_id=$1 AND id=$2",
-		tenant, document.Library).Scan(&model); err != nil {
+	model, err := s.Repository.LibraryEmbeddingModel(ctx, tenant, document.Library)
+	if err != nil {
 		return IngestResult{}, fmt.Errorf("load library for ingest: %w", err)
 	}
 	extra, err := json.Marshal(document.Questions)
 	if err != nil {
 		return IngestResult{}, err
 	}
-	version := fingerprint(document.Title + "\x00" + strings.ReplaceAll(document.Markdown, "\r\n", "\n") + "\x00" + string(extra))
-	chunks := split(document, version)
+	source := document.Title + "\x00" + strings.ReplaceAll(document.Markdown, "\r\n", "\n") + "\x00" + string(extra)
+	// Preserve IDs already published under the original chunking rule.
+	// A different size changes the layout and must create a distinct version.
+	if s.Settings.ChunkRunes != 800 {
+		source = fmt.Sprintf("%s\x00chunk-runes=%d", source, s.Settings.ChunkRunes)
+	}
+	version := fingerprint(source)
+	chunks := split(document, version, s.Settings.ChunkRunes)
 	if len(chunks) == 0 {
 		return IngestResult{}, errors.New("document has no indexable content")
 	}
@@ -159,13 +142,13 @@ func (s Store) Ingest(ctx context.Context, tenant string, document Document) (In
 			return IngestResult{}, fmt.Errorf("generated question references nonexistent chunk %d", ordinal)
 		}
 	}
-	entries := make([]indexEntry, 0, len(chunks))
+	entries := make([]IndexEntry, 0, len(chunks))
 	for _, chunk := range chunks {
 		text := strings.Join(nonempty([]string{chunk.Title, chunk.Section, chunk.Body}), "\n")
-		entries = append(entries, indexEntry{chunk: chunk.ID, source: chunk.ID, kind: "chunk", text: text})
+		entries = append(entries, IndexEntry{ChunkID: chunk.ID, SourceID: chunk.ID, SourceType: "chunk", Text: text})
 		for index, question := range document.Questions[chunk.Ordinal] {
 			if strings.TrimSpace(question) != "" {
-				entries = append(entries, indexEntry{chunk: chunk.ID, source: fmt.Sprintf("%s-%d", chunk.ID, index), kind: "question", text: question})
+				entries = append(entries, IndexEntry{ChunkID: chunk.ID, SourceID: fmt.Sprintf("%s-%d", chunk.ID, index), SourceType: "question", Text: question})
 			}
 		}
 	}
@@ -173,11 +156,11 @@ func (s Store) Ingest(ctx context.Context, tenant string, document Document) (In
 		if s.Embedder == nil || s.Embedder.ID() != model {
 			return IngestResult{}, fmt.Errorf("embedding adapter for library model %q is unavailable", model)
 		}
-		for start := 0; start < len(entries); start += 32 {
-			batch := entries[start:min(start+32, len(entries))]
+		for start := 0; start < len(entries); start += s.Settings.EmbeddingBatch {
+			batch := entries[start:min(start+s.Settings.EmbeddingBatch, len(entries))]
 			input := make([]string, len(batch))
 			for i := range batch {
-				input[i] = batch[i].text
+				input[i] = batch[i].Text
 			}
 			vectors, err := s.Embedder.Embed(ctx, input)
 			if err != nil {
@@ -190,11 +173,11 @@ func (s Store) Ingest(ctx context.Context, tenant string, document Document) (In
 				if err := validateVector(vector); err != nil {
 					return IngestResult{}, err
 				}
-				batch[i].vector = VectorLiteral(vector)
+				batch[i].Vector = vector
 			}
 		}
 	}
-	if err := s.publish(ctx, tenant, document, version, model, chunks, entries); err != nil {
+	if err := s.Repository.Publish(ctx, tenant, document, version, model, chunks, entries); err != nil {
 		return IngestResult{}, err
 	}
 	return IngestResult{Document: document.ID, Version: version, Chunks: len(chunks), IndexRows: len(entries)}, nil
@@ -212,44 +195,4 @@ func validateVector(vector []float32) error {
 		return errors.New("embedding must be a finite nonzero vector")
 	}
 	return nil
-}
-
-func (s Store) publish(ctx context.Context, tenant string, document Document, version, model string, chunks []Chunk, entries []indexEntry) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	// The document upsert serializes concurrent publications of the same document.
-	if _, err := tx.Exec(ctx, `INSERT INTO kb_documents (tenant_id,library_id,id,current_version,tags)
-		VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,library_id,id) DO UPDATE
-		SET current_version=excluded.current_version,tags=excluded.tags,active=true`,
-		tenant, document.Library, document.ID, version, nonNil(document.Tags)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE kb_index_entries SET is_enabled=false
-		WHERE tenant_id=$1 AND knowledge_base_id=$2 AND knowledge_id=$3 AND is_enabled`,
-		tenant, document.Library, document.ID); err != nil {
-		return err
-	}
-	batch := &pgx.Batch{}
-	for _, chunk := range chunks {
-		batch.Queue(`INSERT INTO kb_chunks
-			(tenant_id,id,library_id,document_id,version,ordinal,title,section,body,start_line,end_line)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (tenant_id,id) DO NOTHING`,
-			tenant, chunk.ID, chunk.Library, chunk.Document, chunk.Version, chunk.Ordinal, chunk.Title,
-			chunk.Section, chunk.Body, chunk.StartLine, chunk.EndLine)
-	}
-	for _, entry := range entries {
-		batch.Queue(`INSERT INTO kb_index_entries
-			(tenant_id,knowledge_base_id,knowledge_id,chunk_id,source_id,source_type,content,embedding,embedding_model)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::vector,$9)
-			ON CONFLICT (tenant_id,source_id,source_type) DO UPDATE SET
-			content=excluded.content,embedding=excluded.embedding,is_enabled=true`,
-			tenant, document.Library, document.ID, entry.chunk, entry.source, entry.kind, entry.text, entry.vector, model)
-	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return fmt.Errorf("publish chunks and index rows: %w", err)
-	}
-	return tx.Commit(ctx)
 }

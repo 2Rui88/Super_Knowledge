@@ -1,16 +1,14 @@
 package run
 
 import (
-	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"superknowledge/internal/kb"
 	"superknowledge/internal/model"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var (
@@ -24,10 +22,6 @@ type Key struct {
 	Actor   string
 	Agent   string
 	Session string
-}
-
-func (k Key) Args() []any {
-	return []any{k.Tenant, k.Actor, k.Agent, k.Session}
 }
 
 type Run struct {
@@ -78,20 +72,13 @@ type Summary struct {
 	Text    string `json:"summary"`
 }
 
-type Store struct{ Pool *pgxpool.Pool }
-
-type querier interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
+type Outcome struct {
+	Status    string
+	Answer    string
+	Reason    string
+	Usage     model.Usage
+	History   []model.Message
+	Citations []Citation
 }
 
-const columns = `id,assistant_id,tenant,actor,agent,session,question,status,answer,reason,usage,scope,event_sequence,created_at`
-
-func scan(row pgx.Row) (Run, error) {
-	var r Run
-	err := row.Scan(&r.ID, &r.AssistantID, &r.Key.Tenant, &r.Key.Actor, &r.Key.Agent, &r.Key.Session, &r.Question,
-		&r.Status, &r.Answer, &r.Reason, &r.Usage, &r.Scope, &r.Sequence, &r.Created)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrNotFound
-	}
-	return r, err
-}
+func ID() string { return strings.ToLower(rand.Text()) }

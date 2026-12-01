@@ -1,0 +1,84 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"superknowledge/internal/kb"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const docJoin = `JOIN kb_documents d ON d.tenant_id=c.tenant_id AND d.library_id=c.library_id AND d.id=c.document_id`
+const chunkColumns = `c.id,c.library_id,c.document_id,c.version,c.title,c.section,c.body,c.ordinal,c.start_line,c.end_line`
+const chunkScope = `c.tenant_id=@tenant AND c.library_id=ANY(@libraries) AND d.active
+	AND (cardinality(@documents::text[])=0 OR c.document_id=ANY(@documents))
+	AND (cardinality(@tags::text[])=0 OR d.tags && @tags)`
+
+func (s Knowledge) Chunk(ctx context.Context, scope kb.Scope, id string, current bool) (kb.Chunk, error) {
+	args := scopeArgs(scope)
+	args["id"] = id
+	query := "SELECT " + chunkColumns + " FROM kb_chunks c " + docJoin + " WHERE " + chunkScope + " AND c.id=@id"
+	if current {
+		query += " AND d.current_version=c.version"
+	}
+	var chunk kb.Chunk
+	err := scanChunk(s.Pool.QueryRow(ctx, query, args), &chunk)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = kb.ErrForbidden
+	}
+	return chunk, err
+}
+
+func (s Knowledge) AdjacentChunks(ctx context.Context, scope kb.Scope, focus kb.Chunk, adjacent int) ([]kb.Chunk, error) {
+	args := scopeArgs(scope)
+	args["library"], args["document"], args["version"] = focus.Library, focus.Document, focus.Version
+	args["start"], args["end"] = focus.Ordinal-adjacent, focus.Ordinal+adjacent
+	return s.readChunks(ctx, args, `c.library_id=@library AND c.document_id=@document AND c.version=@version
+		AND c.ordinal BETWEEN @start AND @end AND d.current_version=c.version ORDER BY c.ordinal`)
+}
+
+func (s Knowledge) ReadDocument(ctx context.Context, scope kb.Scope, ref kb.DocumentRef, request kb.ReadArgs) ([]kb.Chunk, error) {
+	args := scopeArgs(scope)
+	args["library"], args["document"], args["version"] = ref.Library, ref.Document, ref.Version
+	args["offset"], args["limit"], args["query"] = request.Offset, request.Limit, request.Query
+	where := "c.library_id=@library AND c.document_id=@document AND c.version=@version AND d.current_version=c.version"
+	if request.Query != "" {
+		if request.Regex {
+			where += " AND c.body ~* @query"
+		} else {
+			where += " AND strpos(lower(c.body),lower(@query))>0"
+		}
+	}
+	return s.readChunks(ctx, args, where+" ORDER BY c.ordinal OFFSET @offset LIMIT @limit")
+}
+
+func (s Knowledge) readChunks(ctx context.Context, args pgx.NamedArgs, where string) ([]kb.Chunk, error) {
+	rows, err := s.Pool.Query(ctx, "SELECT "+chunkColumns+" FROM kb_chunks c "+docJoin+" WHERE "+chunkScope+" AND "+where, args)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	chunks := []kb.Chunk{}
+	for rows.Next() {
+		var chunk kb.Chunk
+		if err := scanChunk(rows, &chunk); err != nil {
+			return nil, fmt.Errorf("read chunk: %w", err)
+		}
+		chunks = append(chunks, chunk)
+	}
+	return chunks, rows.Err()
+}
+
+type scanner interface{ Scan(...any) error }
+
+func scanChunk(row scanner, chunk *kb.Chunk) error {
+	return row.Scan(&chunk.ID, &chunk.Library, &chunk.Document, &chunk.Version, &chunk.Title, &chunk.Section,
+		&chunk.Body, &chunk.Ordinal, &chunk.StartLine, &chunk.EndLine)
+}
+
+func (s Knowledge) CurrentChunks(ctx context.Context, scope kb.Scope, ids []string) ([]kb.Chunk, error) {
+	args := scopeArgs(scope)
+	args["ids"] = ids
+	return s.readChunks(ctx, args, "c.id=ANY(@ids) AND d.current_version=c.version")
+}

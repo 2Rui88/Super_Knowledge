@@ -1,0 +1,70 @@
+identity:
+  tenant: demo
+  actor: local-user
+  agent: knowledge-agent
+  allowed_libraries: [finance, product, operations]
+
+http:
+  address: 127.0.0.1:8090
+  read_header_timeout: 5s
+  idle_timeout: 60s
+  shutdown_timeout: 5s
+  stream_poll: 180ms
+  stream_heartbeat: 10s
+
+database:
+  url: postgres://postgres:super-knowledge-local@127.0.0.1:5447/super_knowledge?sslmode=disable
+  setup_timeout: 20s
+
+redis:
+  url: redis://127.0.0.1:6397/0
+  operation_timeout: 750ms
+  history_ttl: 168h
+  summary_ttl: 1h
+
+models:
+  chat:
+    name: ""
+    base_url: https://api.openai.com/v1
+    timeout: 55s
+  embedding:
+    name: ""
+    base_url: ""
+    timeout: 30s
+
+agent:
+  max_rounds: 5
+  context_tokens: 128000
+  output_tokens: 4096
+  tool_timeout: 5s
+  tool_output_runes: 24000
+
+worker:
+  concurrency: 4
+  poll_interval: 150ms
+  maintenance_interval: 2s
+  run_timeout: 60s
+  stale_grace: 20s
+  summary_timeout: 20s
+  persist_timeout: 5s
+
+knowledge:
+  default_limit: 10
+  matches: 30
+  recall_multiplier: 5
+  recall_limit: 500
+  group_concurrency: 4
+  vector_threshold: 0.2
+  rrf_constant: 60
+  vector_weight: 0.7
+  keyword_weight: 0.3
+  mmr_lambda: 0.7
+  chunk_runes: 800
+  embedding_batch: 32
+
+memory:
+  recent_count: 200
+  history_tokens: 64000
+  summary_tokens: 2000
+  summary_input_tokens: 12000
+  summary_threshold: 20

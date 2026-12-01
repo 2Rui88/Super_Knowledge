@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode"
 
-	"superknowledge/internal/agent"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/model"
 	"superknowledge/internal/run"
@@ -89,9 +88,14 @@ func (Embedder) Embed(ctx context.Context, texts []string) ([][]float32, error) 
 
 type Model struct{}
 
+type evidence struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+}
+
 type toolOutput struct {
-	Status  string           `json:"status"`
-	Results []agent.Evidence `json:"results"`
+	Status  string     `json:"status"`
+	Results []evidence `json:"results"`
 }
 
 var amount = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?\s*元`)
@@ -169,7 +173,7 @@ func (Model) Complete(ctx context.Context, req model.Request, emit func(string) 
 			return toolResponse(req, "search_knowledge", map[string]any{"query": question, "limit": 3}), nil
 		}
 	}
-	var found []agent.Evidence
+	var found []evidence
 	for _, list := range results {
 		found = append(found, list.Results...)
 	}

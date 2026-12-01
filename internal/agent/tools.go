@@ -60,18 +60,19 @@ type result struct {
 }
 
 type toolState struct {
-	knowledge  kb.Store
-	scope      kb.Scope
-	handles    map[string]string
-	docHandles map[kb.DocumentRef]string
-	docs       map[string]kb.DocumentRef
-	chunks     map[string]kb.Chunk
-	exposed    map[string]kb.Chunk
-	lastStatus string
+	knowledge    Knowledge
+	scope        kb.Scope
+	handles      map[string]string
+	docHandles   map[kb.DocumentRef]string
+	docs         map[string]kb.DocumentRef
+	chunks       map[string]kb.Chunk
+	exposed      map[string]kb.Chunk
+	lastStatus   string
+	outputBudget int
 }
 
-func newTools(store kb.Store, scope kb.Scope) *toolState {
-	return &toolState{knowledge: store, scope: scope, handles: map[string]string{},
+func newTools(store Knowledge, scope kb.Scope, outputBudget int) *toolState {
+	return &toolState{knowledge: store, scope: scope, outputBudget: outputBudget, handles: map[string]string{},
 		docHandles: map[kb.DocumentRef]string{}, docs: map[string]kb.DocumentRef{},
 		chunks: map[string]kb.Chunk{}, exposed: map[string]kb.Chunk{}}
 }
@@ -221,7 +222,7 @@ func (t *toolState) add(out *result, c kb.Chunk, hit *kb.Hit, role string) bool 
 	}
 	out.Results = append(out.Results, evidence)
 	data, _ := json.Marshal(out)
-	if utf8.RuneCount(data) > kb.ToolOutputBudget-32 {
+	if utf8.RuneCount(data) > t.outputBudget-32 {
 		out.Results = out.Results[:len(out.Results)-1]
 		out.Truncated = true
 		return false

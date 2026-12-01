@@ -8,51 +8,52 @@ import (
 	"unicode"
 )
 
-func fuse(vector, keyword []candidate) []candidate {
-	byID := map[string]candidate{}
+func fuse(vector, keyword []Candidate, settings Settings) []Candidate {
+	byID := map[string]Candidate{}
 	if len(vector) == 0 || len(keyword) == 0 {
 		list := vector
 		if len(vector) == 0 {
 			list = keyword
 		}
 		topKeyword := 1.0
-		if len(vector) == 0 && len(keyword) > 0 && keyword[0].score > 0 {
-			topKeyword = keyword[0].score
+		if len(vector) == 0 && len(keyword) > 0 && keyword[0].Score > 0 {
+			topKeyword = keyword[0].Score
 		}
 		for _, hit := range list {
-			hit.score /= topKeyword
-			previous, exists := byID[hit.chunk]
-			if !exists || hit.score > previous.score {
-				byID[hit.chunk] = hit
+			hit.Score /= topKeyword
+			previous, exists := byID[hit.ChunkID]
+			if !exists || hit.Score > previous.Score {
+				byID[hit.ChunkID] = hit
 			}
 		}
 	} else {
-		for i, list := range [][]candidate{vector, keyword} {
-			weight := []float64{0.7, 0.3}[i]
+		for i, list := range [][]Candidate{vector, keyword} {
+			weight := []float64{settings.VectorWeight, settings.KeywordWeight}[i]
+			normalizer := (settings.RRFConstant + 1) / (settings.VectorWeight + settings.KeywordWeight)
 			seen := map[string]bool{}
 			for rank, hit := range list {
-				if seen[hit.chunk] {
+				if seen[hit.ChunkID] {
 					continue
 				}
-				seen[hit.chunk] = true
-				fused, ok := byID[hit.chunk]
+				seen[hit.ChunkID] = true
+				fused, ok := byID[hit.ChunkID]
 				if !ok {
-					fused = candidate{chunk: hit.chunk, kind: hit.kind}
+					fused = Candidate{ChunkID: hit.ChunkID, Kind: hit.Kind}
 				}
-				fused.score += 61 * weight / float64(61+rank)
-				byID[hit.chunk] = fused
+				fused.Score += normalizer * weight / (settings.RRFConstant + 1 + float64(rank))
+				byID[hit.ChunkID] = fused
 			}
 		}
 	}
-	out := make([]candidate, 0, len(byID))
+	out := make([]Candidate, 0, len(byID))
 	for _, hit := range byID {
 		out = append(out, hit)
 	}
-	slices.SortFunc(out, func(a, b candidate) int {
-		if score := cmp.Compare(b.score, a.score); score != 0 {
+	slices.SortFunc(out, func(a, b Candidate) int {
+		if score := cmp.Compare(b.Score, a.Score); score != 0 {
 			return score
 		}
-		return cmp.Compare(a.chunk, b.chunk)
+		return cmp.Compare(a.ChunkID, b.ChunkID)
 	})
 	return out
 }
@@ -64,7 +65,7 @@ func scoreOrder(a, b Hit) int {
 	return cmp.Compare(a.ID, b.ID)
 }
 
-func selectMMR(hits []Hit, limit int) []Hit {
+func selectMMR(hits []Hit, limit int, lambda float64) []Hit {
 	slices.SortFunc(hits, scoreOrder)
 	dedup := make([]Hit, 0, len(hits))
 	ids, content, positions := map[string]bool{}, map[string]bool{}, map[struct {
@@ -100,7 +101,7 @@ func selectMMR(hits []Hit, limit int) []Hit {
 			for _, prior := range selectedTerms {
 				similarity = max(similarity, jaccard(terms[i], prior))
 			}
-			score := 0.7*hit.Score - 0.3*similarity
+			score := lambda*hit.Score - (1-lambda)*similarity
 			if score > bestScore {
 				best, bestScore = i, score
 			}

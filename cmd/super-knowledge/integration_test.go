@@ -21,25 +21,31 @@ import (
 	"testing"
 	"time"
 
+	"superknowledge/config"
 	"superknowledge/internal/agent"
+	"superknowledge/internal/corpus"
 	"superknowledge/internal/db"
 	"superknowledge/internal/demo"
 	"superknowledge/internal/httpapp"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/memory"
 	"superknowledge/internal/model"
+	"superknowledge/internal/postgres"
+	"superknowledge/internal/rediscache"
 	"superknowledge/internal/run"
+	"superknowledge/internal/worker"
 
 	"github.com/redis/go-redis/v9"
 )
 
 type testEnv struct {
 	ctx       context.Context
-	knowledge kb.Store
-	sql       run.Store
+	knowledge kb.Service
+	sql       postgres.Runs
 	memory    memory.Store
 	redis     *redis.Client
 	principal run.Key
+	settings  config.Settings
 }
 
 func integrationEnv(t *testing.T) testEnv {
@@ -47,6 +53,10 @@ func integrationEnv(t *testing.T) testEnv {
 	url := os.Getenv("SK_TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("set SK_TEST_DATABASE_URL to run the PostgreSQL integration tests")
+	}
+	settings, err := config.Defaults()
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
@@ -72,10 +82,10 @@ func integrationEnv(t *testing.T) testEnv {
 		}
 	}
 	principal := run.Key{Tenant: "test-" + run.ID(), Actor: "test-user", Agent: "test-agent"}
-	store := run.Store{Pool: pool}
-	history := memory.Store{SQL: store}
+	store := postgres.Runs{Pool: pool}
+	history := memory.Store{History: store, Settings: settings.Memory}
 	if cache != nil {
-		history.Redis = cache
+		history.Cache = rediscache.Cache{Client: cache, Timeout: settings.Redis.OperationTimeout, HistoryTTL: settings.Redis.HistoryTTL, SummaryTTL: settings.Redis.SummaryTTL}
 	}
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -98,13 +108,13 @@ func integrationEnv(t *testing.T) testEnv {
 		}
 	})
 	return testEnv{ctx: ctx, sql: store, memory: history, redis: cache, principal: principal,
-		knowledge: kb.Store{Pool: pool, Embedder: demo.Embedder{}}}
+		settings: settings, knowledge: kb.Service{Repository: postgres.Knowledge{Pool: pool}, Embedder: demo.Embedder{}, Settings: settings.Knowledge}}
 }
 
 func (e testEnv) seed(t *testing.T) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "testdata", "knowledge")
-	items, err := e.knowledge.IngestCorpus(e.ctx, e.principal.Tenant, dir)
+	items, err := corpus.Ingest(e.ctx, e.knowledge, e.knowledge.Embedder.ID(), e.principal.Tenant, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,8 +198,9 @@ func TestPostgresRetrieval(t *testing.T) {
 	}
 	scope.Documents, scope.Tags = nil, nil
 	old := dual.Results[0].Chunk
-	_, err = e.knowledge.Ingest(e.ctx, scope.Tenant, kb.Document{ID: "travel-policy", Library: "finance", Title: "差旅报销制度",
-		Markdown: "## 餐费\n\n餐费报销上限改为 550 元。", Tags: []string{"差旅"}})
+	document := kb.Document{ID: "travel-policy", Library: "finance", Title: "差旅报销制度",
+		Markdown: "## 餐费\n\n餐费报销上限改为 550 元。", Tags: []string{"差旅"}}
+	published, err := e.knowledge.Ingest(e.ctx, scope.Tenant, document)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,6 +214,16 @@ func TestPostgresRetrieval(t *testing.T) {
 	prior, err := e.knowledge.Chunk(e.ctx, scope, old.ID, false)
 	if err != nil || !strings.Contains(prior.Body, "500 元") {
 		t.Fatalf("old citation was not retained: %+v %v", prior, err)
+	}
+	reconfigured := e.knowledge
+	reconfigured.Settings.ChunkRunes = 12
+	rechunked, err := reconfigured.Ingest(e.ctx, scope.Tenant, document)
+	if err != nil || rechunked.Version == published.Version || rechunked.Chunks <= published.Chunks {
+		t.Fatalf("chunking configuration did not produce a distinct layout: %+v %v", rechunked, err)
+	}
+	restored, err := e.knowledge.Ingest(e.ctx, scope.Tenant, document)
+	if err != nil || restored != published {
+		t.Fatalf("returning to the original configuration changed the prior version: %+v %v", restored, err)
 	}
 }
 
@@ -221,16 +242,21 @@ func (e testEnv) appWithModel(t *testing.T, work bool, chat model.Chat) *httptes
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	libs := []string{"finance", "product", "operations"}
-	worker := &agent.Worker{Principal: e.principal, Libraries: libs, Log: logger,
-		Engine: agent.Engine{Chat: chat, Knowledge: e.knowledge, Memory: e.memory, Store: e.sql}}
+	workers := &worker.Worker{Principal: e.principal, Libraries: libs, Log: logger, Runs: e.sql, Settings: e.settings.Worker,
+		Executor:       agent.Engine{Chat: chat, Knowledge: e.knowledge, History: e.memory, Recorder: e.sql, Settings: e.settings.Agent},
+		CacheCommitted: e.memory.CacheCommitted, SummaryThreshold: e.settings.Memory.SummaryThreshold,
+		RefreshSummary: func(ctx context.Context, k run.Key) (bool, error) {
+			return e.memory.Refresh(ctx, k, chat, agent.SummaryPrompt)
+		},
+	}
 	if work {
 		ctx, cancel := context.WithCancel(e.ctx)
 		done := make(chan struct{})
-		go func() { defer close(done); worker.Work(ctx) }()
+		go func() { defer close(done); workers.Work(ctx) }()
 		t.Cleanup(func() { cancel(); <-done })
 	}
-	app := httpapp.App{Store: e.sql, Knowledge: e.knowledge, Worker: worker, Principal: e.principal,
-		Libraries: libs, Token: "integration-test-token", ModelName: "demo", Log: logger}
+	app := httpapp.App{Store: e.sql, Knowledge: e.knowledge, Worker: workers, Principal: e.principal,
+		Libraries: libs, Token: "integration-test-token", ModelName: "demo", Log: logger, Ping: e.sql.Pool.Ping, StreamPoll: e.settings.HTTP.StreamPoll, StreamHeartbeat: e.settings.HTTP.StreamHeartbeat}
 	server := httptest.NewServer(app.Handler())
 	t.Cleanup(server.Close)
 	return server
@@ -461,7 +487,7 @@ func TestRemembermeWindowAndSummary(t *testing.T) {
 	if size := e.redis.LLen(e.ctx, prefix+":messages").Val(); size != 20 {
 		t.Fatalf("Redis cache was not rebuilt: %d", size)
 	}
-	full, err := e.memory.Load(e.ctx, key, memory.HistoryTokens)
+	full, err := e.memory.Load(e.ctx, key, e.settings.Memory.HistoryTokens)
 	if err != nil || len(full.Messages) != 20 || full.Summary != "" {
 		t.Fatalf("small history should return original messages: %+v %v", full, err)
 	}

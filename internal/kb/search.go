@@ -7,15 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-
-	"github.com/jackc/pgx/v5"
 )
-
-type candidate struct {
-	chunk string
-	score float64
-	kind  string
-}
 
 type searchGroup struct {
 	scope   Scope
@@ -30,25 +22,7 @@ type groupResult struct {
 	success  bool
 }
 
-func (s Store) Libraries(ctx context.Context, scope Scope) ([]Library, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id,name,keyword_enabled,embedding_model FROM kb_libraries
-		WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id`, scope.Tenant, scope.Libraries)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	libraries := []Library{}
-	for rows.Next() {
-		var lib Library
-		if err := rows.Scan(&lib.ID, &lib.Name, &lib.Keyword, &lib.EmbeddingModel); err != nil {
-			return nil, err
-		}
-		libraries = append(libraries, lib)
-	}
-	return libraries, rows.Err()
-}
-
-func (s Store) Search(ctx context.Context, scope Scope, args SearchArgs) (SearchResult, error) {
+func (s Service) Search(ctx context.Context, scope Scope, args SearchArgs) (SearchResult, error) {
 	args.Query = strings.TrimSpace(args.Query)
 	args.Mode = strings.ToLower(strings.TrimSpace(args.Mode))
 	if args.Mode == "" {
@@ -57,23 +31,12 @@ func (s Store) Search(ctx context.Context, scope Scope, args SearchArgs) (Search
 	if args.Query == "" || len(args.Query) > 16000 || !slices.Contains([]string{"hybrid", "keyword", "semantic"}, args.Mode) || len(args.LibraryIDs) > 10 {
 		return SearchResult{}, errors.New("invalid query, mode, or knowledge base count")
 	}
-	if len(args.LibraryIDs) > 0 {
-		libraries := []string{}
-		for _, id := range args.LibraryIDs {
-			if !scope.permits(id) {
-				return SearchResult{}, ErrForbidden
-			}
-			if !slices.Contains(libraries, id) {
-				libraries = append(libraries, id)
-			}
-		}
-		scope.Libraries = libraries
-	}
-	if len(scope.Libraries) == 0 || scope.Tenant == "" {
-		return SearchResult{}, ErrForbidden
+	scope, err := scope.NarrowLibraries(args.LibraryIDs)
+	if err != nil {
+		return SearchResult{}, err
 	}
 	if args.Limit <= 0 {
-		args.Limit = DefaultLimit
+		args.Limit = s.Settings.DefaultLimit
 	}
 	args.Limit = min(args.Limit, 30)
 	libraries, err := s.Libraries(ctx, scope)
@@ -132,9 +95,9 @@ func (s Store) Search(ctx context.Context, scope Scope, args SearchArgs) (Search
 		}
 	}
 
-	maxMatches := max(30, args.Limit)
+	maxMatches := max(s.Settings.Matches, args.Limit)
 	groupResults := make([]groupResult, len(groups))
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, s.Settings.GroupConcurrency)
 	var wg sync.WaitGroup
 	for i, group := range groups {
 		wg.Go(func() {
@@ -165,7 +128,7 @@ func (s Store) Search(ctx context.Context, scope Scope, args SearchArgs) (Search
 	if !success {
 		return result, ErrSearch
 	}
-	result.Results = selectMMR(candidates, args.Limit)
+	result.Results = selectMMR(candidates, args.Limit, s.Settings.MMRLambda)
 	return result, nil
 }
 
@@ -180,10 +143,10 @@ func chooseBranches(mode string, vector, keyword bool) (bool, bool) {
 	}
 }
 
-func (s Store) searchGroup(ctx context.Context, group searchGroup, query string, vector []float32, matchCount int) groupResult {
-	topK := min(500, max(matchCount*5, 50)*len(group.scope.Libraries))
+func (s Service) searchGroup(ctx context.Context, group searchGroup, query string, vector []float32, matchCount int) groupResult {
+	topK := min(s.Settings.RecallLimit, max(matchCount*s.Settings.RecallMultiplier, 50)*len(group.scope.Libraries))
 	outcome := groupResult{branch: Branch{Libraries: group.scope.Libraries, TopK: topK}}
-	var vectorHits, keywordHits []candidate
+	var vectorHits, keywordHits []Candidate
 	var vectorErr, keywordErr error
 	var wg sync.WaitGroup
 	if group.vector {
@@ -192,11 +155,11 @@ func (s Store) searchGroup(ctx context.Context, group searchGroup, query string,
 				vectorErr = errors.New("query embedding failed")
 				return
 			}
-			vectorHits, vectorErr = s.vector(ctx, group.scope, vector, topK)
+			vectorHits, vectorErr = s.Repository.Vector(ctx, group.scope, vector, topK, s.Settings.VectorThreshold)
 		})
 	}
 	if group.keyword {
-		wg.Go(func() { keywordHits, keywordErr = s.keyword(ctx, group.scope, query, topK) })
+		wg.Go(func() { keywordHits, keywordErr = s.Repository.Keyword(ctx, group.scope, query, topK) })
 	}
 	wg.Wait()
 	name := strings.Join(group.scope.Libraries, ",")
@@ -211,7 +174,7 @@ func (s Store) searchGroup(ctx context.Context, group searchGroup, query string,
 	if !outcome.success {
 		return outcome
 	}
-	fused := fuse(vectorHits, keywordHits)
+	fused := fuse(vectorHits, keywordHits, s.Settings)
 	if len(fused) == 0 {
 		return outcome
 	}
@@ -225,73 +188,12 @@ func (s Store) searchGroup(ctx context.Context, group searchGroup, query string,
 	return outcome
 }
 
-const entryScope = `i.tenant_id=@tenant AND i.knowledge_base_id=ANY(@libraries) AND i.is_enabled
-	AND (cardinality(@documents::text[])=0 OR i.knowledge_id=ANY(@documents))
-	AND EXISTS (SELECT 1 FROM kb_documents d
-		WHERE d.tenant_id=i.tenant_id AND d.library_id=i.knowledge_base_id AND d.id=i.knowledge_id AND d.active
-			AND (cardinality(@tags::text[])=0 OR d.tags && @tags))`
-
-func (s Store) keyword(ctx context.Context, scope Scope, query string, limit int) ([]candidate, error) {
-	args := scope.filters()
-	args["query"], args["limit"] = query, limit
-	return recall(ctx, s.Pool, `SELECT i.chunk_id,paradedb.score(i.id)::double precision AS score
-		FROM kb_index_entries i WHERE i.content ||| @query AND `+entryScope+
-		` ORDER BY score DESC,i.id LIMIT @limit`, args, "keyword")
-}
-
-func (s Store) vector(ctx context.Context, scope Scope, vector []float32, limit int) ([]candidate, error) {
-	args := scope.filters()
-	args["embedding"], args["limit"], args["candidate_limit"] = VectorLiteral(vector), limit, min(500, max(limit, min(200, max(100, limit*2))))
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-	// Continue the HNSW scan when the tenant, document, or tag filters exclude neighbors.
-	if _, err := tx.Exec(ctx, "SET LOCAL hnsw.iterative_scan = 'strict_order'"); err != nil {
-		return nil, err
-	}
-	hits, err := recall(ctx, tx, `WITH neighbors AS MATERIALIZED (
-			SELECT i.id,i.chunk_id,i.embedding <=> @embedding::text::vector AS distance
-			FROM kb_index_entries i WHERE i.embedding IS NOT NULL AND `+entryScope+
-		` ORDER BY i.embedding <=> @embedding::text::vector LIMIT @candidate_limit)
-		SELECT chunk_id,1-distance FROM neighbors WHERE distance <= 0.8
-		ORDER BY distance,id LIMIT @limit`, args, "vector")
-	if err != nil {
-		return nil, err
-	}
-	return hits, tx.Commit(ctx)
-}
-
-type recallReader interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
-
-func recall(ctx context.Context, db recallReader, statement string, args pgx.NamedArgs, kind string) ([]candidate, error) {
-	rows, err := db.Query(ctx, statement, args)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var hits []candidate
-	for rows.Next() {
-		hit := candidate{kind: kind}
-		if err := rows.Scan(&hit.chunk, &hit.score); err != nil {
-			return nil, err
-		}
-		hits = append(hits, hit)
-	}
-	return hits, rows.Err()
-}
-
-func (s Store) hydrate(ctx context.Context, scope Scope, candidates []candidate, limit int) ([]Hit, error) {
+func (s Service) hydrate(ctx context.Context, scope Scope, candidates []Candidate, limit int) ([]Hit, error) {
 	ids := make([]string, len(candidates))
 	for i, candidate := range candidates {
-		ids[i] = candidate.chunk
+		ids[i] = candidate.ChunkID
 	}
-	args := scope.filters()
-	args["ids"] = ids
-	chunks, err := s.readChunks(ctx, args, "c.id=ANY(@ids) AND d.current_version=c.version")
+	chunks, err := s.Repository.CurrentChunks(ctx, scope, ids)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate candidates: %w", err)
 	}
@@ -301,12 +203,12 @@ func (s Store) hydrate(ctx context.Context, scope Scope, candidates []candidate,
 	}
 	out := []Hit{}
 	for _, candidate := range candidates {
-		chunk, found := byID[candidate.chunk]
+		chunk, found := byID[candidate.ChunkID]
 		if !found {
 			continue
 		}
 		body := []rune(chunk.Body)
-		out = append(out, Hit{Chunk: chunk, Score: candidate.score, MatchType: candidate.kind, Snippet: string(body[:min(len(body), 160)])})
+		out = append(out, Hit{Chunk: chunk, Score: candidate.Score, MatchType: candidate.Kind, Snippet: string(body[:min(len(body), 160)])})
 		if len(out) == limit {
 			break
 		}
