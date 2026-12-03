@@ -24,6 +24,7 @@ async function libraries() {
     destination.replaceChildren();
     const wordDestination = element("word-library");
     wordDestination.replaceChildren();
+    element("pdf-library").replaceChildren();
     for (const label of group.querySelectorAll("label")) label.remove();
     for (const lib of info.libraries) {
       const label = document.createElement("label");
@@ -34,6 +35,7 @@ async function libraries() {
       label.append(input, " " + lib.name);
       group.append(label);
       if (lib.keyword && lib.embedding_model) destination.add(new Option(lib.name, lib.id));
+      if (lib.keyword || lib.embedding_model) element("pdf-library").add(new Option(lib.name, lib.id));
       if (lib.keyword || lib.embedding_model) wordDestination.add(new Option(lib.name, lib.id));
     }
     element("workbook-submit").disabled = destination.length === 0;
@@ -106,6 +108,45 @@ element("word-upload").addEventListener("submit", async (event) => {
   }
 });
 
+let pdfMonitor = 0;
+element("pdf-upload").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const ticket = ++pdfMonitor;
+  const status = element("pdf-status");
+  const path = "/api/knowledge-bases/" + encodeURIComponent(element("pdf-library").value) + "/pdfs";
+  const form = new FormData();
+  form.append("file", element("pdf-file").files[0]);
+  const open = element("pdf-open");
+  open.hidden = true;
+  status.textContent = "正在上传…";
+  try {
+    const queued = await (await request(path, {method:"POST", body:form})).json();
+    if (ticket !== pdfMonitor) return;
+    open.hidden = false;
+    open.onclick = async () => {
+      const tab = window.open("about:blank");
+      if (!tab) return;
+      tab.opener = null;
+      try {
+        const response = await request(path + "/" + queued.document + "/original");
+        const url = URL.createObjectURL(await response.blob());
+        tab.location.replace(url);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (error) { tab.close(); status.textContent = error.message; }
+    };
+    while (ticket === pdfMonitor) {
+      const {status:job, vision_enabled:enabled} = await (await request(path + "/" + queued.document)).json();
+      if (ticket !== pdfMonitor) return;
+      status.textContent = "可检索片段 " + job.chunks + "，待解析页面 " + job.pending +
+        "，待识别图片 " + job.waiting_vision + "，失败任务 " + job.failed +
+        (job.error ? "。" + job.error + "。重新上传同一文件可重试。" : "");
+      if (!job.pending && job.waiting_vision && !enabled) status.textContent += "。等待配置视觉服务。";
+      if (!job.pending && (!job.waiting_vision || !enabled)) break;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+  } catch (error) { if (ticket === pdfMonitor) status.textContent = error.message; }
+});
+
 let sourceImageURL = null;
 element("source").addEventListener("close", () => {
   if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
@@ -149,6 +190,37 @@ async function showSource(reference) {
   const dialog = element("source");
   dialog.dataset.citation = path;
   dialog.showModal();
+  if (source.pdf) {
+    position.textContent = "第 " + source.pdf.page + " 页";
+    download.hidden = false;
+    download.textContent = "打开 PDF 原页";
+    try {
+      const image = await (await request(path + "?view=page")).blob();
+      if (!dialog.open || dialog.dataset.citation !== path) return;
+      if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
+      sourceImageURL = URL.createObjectURL(image);
+      const previewImage = document.createElement("img");
+      previewImage.className = "source-image";
+      previewImage.alt = "PDF 引用区域";
+      previewImage.src = sourceImageURL;
+      preview.replaceChildren(previewImage);
+    } catch { preview.textContent = "可打开 PDF 原页核对。"; }
+    download.onclick = async () => {
+      try {
+        const blob = await (await request(path + "?view=pdf")).blob();
+        if (!dialog.open || dialog.dataset.citation !== path) return;
+        if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
+        sourceImageURL = URL.createObjectURL(blob);
+        const viewer = document.createElement("iframe");
+        viewer.title = source.title;
+        viewer.width = "100%";
+        viewer.height = "480";
+        viewer.src = sourceImageURL + "#page=" + source.pdf.page;
+        preview.replaceChildren(viewer);
+      } catch (error) { preview.textContent = error.message; }
+    };
+    return;
+  }
   if (source.word) {
     const word = source.word;
     const loc = word.figure_id ? "图片 " + word.figure_id :

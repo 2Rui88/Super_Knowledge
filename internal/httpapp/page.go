@@ -41,6 +41,11 @@ var html = []byte(`<!doctype html>
     <p id="word-status" role="status"></p>
   </form>
 </details>
+<details><summary>导入 PDF</summary>
+  <form id="pdf-upload"><label for="pdf-library">知识库</label><select id="pdf-library" required></select>
+  <label for="pdf-file">PDF 文件</label><input id="pdf-file" type="file" accept=".pdf" required>
+  <button id="pdf-submit" type="submit">导入</button><button type="button" id="pdf-open" hidden>打开原件</button><p id="pdf-status" role="status"></p></form>
+</details>
 <article id="response" hidden>
   <h2>回答</h2><p id="asked"></p><div id="answer" aria-live="polite"></div>
   <details><summary>检索过程</summary><ol id="steps"></ol></details>

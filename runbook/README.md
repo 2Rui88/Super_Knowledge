@@ -105,3 +105,11 @@ go run ./cmd/super-knowledge serve -config ./config/application.yaml
 | `SK_ADDR`、`SK_API_TOKEN` | 监听地址和访问令牌。默认只监听 `127.0.0.1:8090`，绑定非回环地址时要求令牌。 |
 
 更换 Embedding 模型时，给新的租户或知识库重新导入资料，使查询向量和索引向量处于同一模型空间。只替换聊天模型时，可以继续使用已导入的示例知识库。
+
+## PDF 导入
+
+在首页「导入 PDF」选择目标知识库和文件，或向 `POST /api/knowledge-bases/{library}/pdfs` 提交 multipart 字段 `file`。返回的 `document` 用于查询 `GET /api/knowledge-bases/{library}/pdfs/{document}` 和下载同路径下的 `/original`。每份文件上限 32 MiB，支持未加密 PDF。
+
+固定解析器 `page-layout` 按页处理文字、表格和图片。正文目标块长 512 字符、重叠 80 字符。原件、图片和后台任务保存在 PostgreSQL 中。状态包含待解析页、待视觉识别图片、已完成任务、失败任务和已索引片段数。重新上传相同内容可以重试失败任务，同一知识库内相同文件名的新内容作为新版本发布。
+
+PDF 视觉识别固定请求 `qwen4-max`。配置兼容 Chat Completions 的 `SK_VISION_BASE_URL` 及其所需的 `SK_VISION_API_KEY` 后重启服务，待识别任务会继续处理。留空服务地址时仅进行本地 PDF 解析，原件与待识别页面会保留。`SK_VISION_MODEL` 用于既有图片描述功能，PDF 请求使用固定模型名。
