@@ -1,5 +1,45 @@
 name: super-knowledge
 services:
+  app:
+    image: super-knowledge-app:local
+    build:
+      context: .
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SK_ADDR: "0.0.0.0:8090"
+      SK_API_TOKEN: "${SK_API_TOKEN:-super-knowledge-local}"
+      SK_DATABASE_URL: "postgres://postgres:super-knowledge-local@postgres:5432/super_knowledge?sslmode=disable"
+      SK_REDIS_URL: "redis://redis:6379/0"
+      SK_TENANT: "${SK_TENANT:-}"
+      SK_ACTOR: "${SK_ACTOR:-}"
+      SK_AGENT: "${SK_AGENT:-}"
+      SK_ALLOWED_LIBRARIES: "${SK_ALLOWED_LIBRARIES:-}"
+      SK_CONTEXT_TOKENS: "${SK_CONTEXT_TOKENS:-}"
+      SK_OUTPUT_TOKENS: "${SK_OUTPUT_TOKENS:-}"
+      SK_CHAT_MODEL: "${SK_CHAT_MODEL:-}"
+      SK_MODEL_BASE_URL: "${SK_MODEL_BASE_URL:-}"
+      SK_MODEL_API_KEY: "${SK_MODEL_API_KEY:-}"
+      SK_EMBEDDING_MODEL: "${SK_EMBEDDING_MODEL:-}"
+      SK_EMBEDDING_BASE_URL: "${SK_EMBEDDING_BASE_URL:-}"
+      SK_EMBEDDING_API_KEY: "${SK_EMBEDDING_API_KEY:-}"
+      SK_VISION_MODEL: "${SK_VISION_MODEL:-}"
+      SK_VISION_BASE_URL: "${SK_VISION_BASE_URL:-}"
+      SK_VISION_API_KEY: "${SK_VISION_API_KEY:-}"
+    ports:
+      - "127.0.0.1:${SK_APP_PORT:-8090}:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/healthz', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 25s
+    stop_grace_period: 15s
+
   postgres:
     image: paradedb/paradedb:v0.25.11-pg17
     environment:
@@ -11,10 +51,11 @@ services:
     volumes:
       - postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d super_knowledge"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "super_knowledge"]
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 30s
   redis:
     image: redis:7.4-alpine
     ports:

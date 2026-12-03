@@ -12,10 +12,16 @@ import (
 )
 
 type IngestResult struct {
-	Document  string `json:"document"`
-	Version   string `json:"version"`
-	Chunks    int    `json:"chunks"`
-	IndexRows int    `json:"index_rows"`
+	Document  string            `json:"document"`
+	Version   string            `json:"version"`
+	Chunks    int               `json:"chunks"`
+	IndexRows int               `json:"index_rows"`
+	Word      *WordIngestReport `json:"word,omitempty"`
+}
+
+type WordIngestReport struct {
+	Warnings []string   `json:"warnings,omitempty"`
+	Flows    []WordFlow `json:"flows,omitempty"`
 }
 
 func fingerprint(text string) string {
@@ -42,10 +48,13 @@ func (s Service) EnsureLibrary(ctx context.Context, tenant string, library Libra
 }
 
 func (s Service) Ingest(ctx context.Context, tenant string, document Document) (IngestResult, error) {
-	if document.ID == "" || document.Library == "" || strings.TrimSpace(document.Title) == "" {
+	if document.ID == "" || document.Library == "" || document.Word == nil && strings.TrimSpace(document.Title) == "" {
 		return IngestResult{}, errors.New("document id, library and title are required")
 	}
-	if document.Workbook == nil && strings.TrimSpace(document.Markdown) == "" {
+	if document.Word != nil && (document.Workbook != nil || strings.TrimSpace(document.Markdown) != "") {
+		return IngestResult{}, ErrInvalidWord
+	}
+	if document.Word == nil && document.Workbook == nil && strings.TrimSpace(document.Markdown) == "" {
 		return IngestResult{}, errors.New("markdown is required")
 	}
 	var model string
@@ -77,7 +86,26 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 	}
 	version := fingerprint(source)
 	var chunks []Chunk
-	if document.Workbook == nil {
+	if document.Word != nil {
+		var parsed ParsedWord
+		document, parsed, err = s.prepareWord(ctx, document)
+		if err != nil {
+			return IngestResult{}, err
+		}
+		var described []string
+		for _, figure := range document.Word.Figures {
+			if figure.Status == "described" {
+				described = append(described, fmt.Sprint(figure.ID))
+			}
+		}
+		version = fingerprint(fmt.Sprintf("word-v1\x00%s\x00%s\x00%d:%d:%d:%d\x00%s\x00%s",
+			document.Title, document.Word.Filename, s.Settings.ChunkRunes, s.Settings.WordChunkRunes,
+			s.Settings.WordOverlapRunes, s.Settings.WordIndexRunes, fingerprint(string(document.Word.Content)), strings.Join(described, ",")))
+		chunks, err = splitWord(document, version, parsed, s.Settings)
+		if err != nil {
+			return IngestResult{}, err
+		}
+	} else if document.Workbook == nil {
 		chunks = splitMarkdown(document, version, s.Settings.ChunkRunes)
 	} else {
 		book := *document.Workbook
@@ -101,6 +129,9 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 		}
 	}
 	if len(chunks) == 0 {
+		if document.Word != nil {
+			return IngestResult{}, fmt.Errorf("%w: Word document has no indexable content", ErrInvalidWord)
+		}
 		return IngestResult{}, errors.New("document has no indexable content")
 	}
 	for ordinal := range document.Questions {
@@ -149,7 +180,24 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 	if err := s.Repository.Publish(ctx, tenant, document, version, model, chunks, entries); err != nil {
 		return IngestResult{}, err
 	}
-	return IngestResult{Document: document.ID, Version: version, Chunks: len(chunks), IndexRows: len(entries)}, nil
+	result := IngestResult{Document: document.ID, Version: version, Chunks: len(chunks), IndexRows: len(entries)}
+	if document.Word != nil {
+		result.Word = &WordIngestReport{Warnings: document.Word.Warnings, Flows: document.Word.Flows}
+		if s.FlowSink != nil {
+			var ready []WordFlow
+			for _, flow := range result.Word.Flows {
+				if flow.Status == "parsed" {
+					ready = append(ready, flow)
+				}
+			}
+			if len(ready) > 0 {
+				if err := s.FlowSink.PublishWordFlows(ctx, tenant, DocumentRef{Library: document.Library, Document: document.ID, Version: version}, ready); err != nil {
+					result.Word.Warnings = append(result.Word.Warnings, "Visio 流程图发布失败")
+				}
+			}
+		}
+	}
+	return result, nil
 }
 
 func validateVector(vector []float32) error {

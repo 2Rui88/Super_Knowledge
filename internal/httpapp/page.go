@@ -32,6 +32,15 @@ var html = []byte(`<!doctype html>
     <p id="workbook-status" role="status"></p>
   </form>
 </details>
+<details>
+  <summary>导入 Word</summary>
+  <form id="word-upload">
+    <label for="word-library">知识库</label><select id="word-library" required></select>
+    <label for="word-file">Word 文件</label><input id="word-file" type="file" accept=".doc,.docx" required>
+    <button type="submit" id="word-submit">导入</button>
+    <p id="word-status" role="status"></p>
+  </form>
+</details>
 <article id="response" hidden>
   <h2>回答</h2><p id="asked"></p><div id="answer" aria-live="polite"></div>
   <details><summary>检索过程</summary><ol id="steps"></ol></details>

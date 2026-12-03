@@ -26,7 +26,7 @@ var toolDefinitions = []model.Tool{
 		"type":"object","properties":{
 			"id":{"type":"string","minLength":1},"context":{"type":"integer","minimum":0,"maximum":5},
 			"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100},
-			"query":{"type":"string"},"regex":{"type":"boolean"}
+			"query":{"type":"string"},"regex":{"type":"boolean"},"table":{"type":"boolean"}
 		},"required":["id"],"additionalProperties":false
 	}`)}},
 }
@@ -44,6 +44,10 @@ type Evidence struct {
 	EndLine    int      `json:"end_line"`
 	Sheet      string   `json:"sheet,omitempty"`
 	Rows       []int    `json:"rows,omitempty"`
+	Kind       string   `json:"kind,omitempty"`
+	Table      int      `json:"table_id,omitempty"`
+	Figure     int      `json:"figure_id,omitempty"`
+	RowRanges  [][2]int `json:"row_ranges,omitempty"`
 	Score      *float64 `json:"score,omitempty"`
 	MatchType  string   `json:"match_type,omitempty"`
 	Snippet    string   `json:"match_snippet,omitempty"`
@@ -156,6 +160,7 @@ type readArgs struct {
 	Limit   int    `json:"limit"`
 	Query   string `json:"query"`
 	Regex   bool   `json:"regex"`
+	Table   bool   `json:"table"`
 }
 
 func (t *toolState) read(ctx context.Context, raw string) result {
@@ -173,7 +178,16 @@ func (t *toolState) read(ctx context.Context, raw string) result {
 	var chunks []kb.Chunk
 	var focus kb.Chunk
 	var err error
-	if c, ok := t.chunks[args.ID]; ok {
+	if args.Table {
+		c, exists := t.chunks[args.ID]
+		reader, ok := t.knowledge.(interface {
+			ReadWordTable(context.Context, kb.Scope, string) ([]kb.Chunk, error)
+		})
+		if !exists || !ok || c.Word == nil || c.Word.Table <= 0 || c.Word.Figure != 0 {
+			return result{Status: "invalid_arguments", Message: "请传入本轮证据中的 Word 表格片段 ID。"}
+		}
+		chunks, err = reader.ReadWordTable(ctx, t.scope, c.ID)
+	} else if c, ok := t.chunks[args.ID]; ok {
 		focus = c
 		chunks, err = t.knowledge.ReadAround(ctx, t.scope, c.ID, adjacent)
 	} else if d, ok := t.docs[args.ID]; ok {
@@ -185,6 +199,10 @@ func (t *toolState) read(ctx context.Context, raw string) result {
 		return classify(err)
 	}
 	out := result{Status: "ok"}
+	if args.Table && len(chunks) > 100 {
+		chunks = chunks[:100]
+		out.Truncated = true
+	}
 	for _, chunk := range chunks {
 		role := ""
 		if focus.ID != "" {
@@ -219,6 +237,9 @@ func (t *toolState) add(out *result, c kb.Chunk, hit *kb.Hit, role string) bool 
 	}
 	evidence := Evidence{ID: id, DocumentID: docID, LibraryID: "kb://" + c.Library, Title: c.Title,
 		Version: c.Version, Section: c.Section, Content: c.Body, Ordinal: c.Ordinal, StartLine: c.StartLine, EndLine: c.EndLine, Sheet: c.Sheet, Rows: c.Rows, Role: role}
+	if c.Word != nil {
+		evidence.Kind, evidence.Table, evidence.Figure, evidence.RowRanges = c.Word.Type, c.Word.Table, c.Word.Figure, c.Word.Rows
+	}
 	if hit != nil {
 		evidence.Score, evidence.MatchType, evidence.Snippet = &hit.Score, hit.MatchType, hit.Snippet
 	}

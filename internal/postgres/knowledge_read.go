@@ -10,7 +10,7 @@ import (
 )
 
 const docJoin = `JOIN kb_documents d ON d.tenant_id=c.tenant_id AND d.library_id=c.library_id AND d.id=c.document_id`
-const chunkColumns = `c.id,c.library_id,c.document_id,c.version,c.title,c.section,c.body,c.ordinal,c.start_line,c.end_line,c.sheet,c.source_rows`
+const chunkColumns = `c.id,c.library_id,c.document_id,c.version,c.title,c.section,c.body,c.ordinal,c.start_line,c.end_line,c.sheet,c.source_rows,c.word_meta`
 const chunkScope = `c.tenant_id=@tenant AND c.library_id=ANY(@libraries) AND d.active
 	AND (cardinality(@documents::text[])=0 OR c.document_id=ANY(@documents))
 	AND (cardinality(@tags::text[])=0 OR d.tags && @tags)`
@@ -88,7 +88,31 @@ type scanner interface{ Scan(...any) error }
 
 func scanChunk(row scanner, chunk *kb.Chunk) error {
 	return row.Scan(&chunk.ID, &chunk.Library, &chunk.Document, &chunk.Version, &chunk.Title, &chunk.Section,
-		&chunk.Body, &chunk.Ordinal, &chunk.StartLine, &chunk.EndLine, &chunk.Sheet, &chunk.Rows)
+		&chunk.Body, &chunk.Ordinal, &chunk.StartLine, &chunk.EndLine, &chunk.Sheet, &chunk.Rows, &chunk.Word)
+}
+
+func (s Knowledge) WordSource(ctx context.Context, scope kb.Scope, chunk kb.Chunk) (kb.WordFile, error) {
+	args := scopeArgs(scope)
+	args["id"] = chunk.ID
+	var file kb.WordFile
+	err := s.Pool.QueryRow(ctx, `SELECT w.filename,w.content,w.docx,w.figures,w.warnings,w.flows
+		FROM kb_chunks c `+docJoin+` JOIN kb_word_files w ON w.tenant_id=c.tenant_id
+			AND w.library_id=c.library_id AND w.document_id=c.document_id AND w.version=c.version
+		WHERE `+chunkScope+` AND c.id=@id`, args).Scan(&file.Filename, &file.Content, &file.DOCX, &file.Figures, &file.Warnings, &file.Flows)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = kb.ErrForbidden
+	}
+	return file, err
+}
+
+func (s Knowledge) WordTableChunks(ctx context.Context, scope kb.Scope, chunk kb.Chunk) ([]kb.Chunk, error) {
+	args := scopeArgs(scope)
+	args["library"], args["document"], args["version"] = chunk.Library, chunk.Document, chunk.Version
+	args["table"] = chunk.Word.Table
+	return s.readChunks(ctx, args, `c.library_id=@library AND c.document_id=@document AND c.version=@version
+		AND d.current_version=c.version AND (c.word_meta->>'table_id')::int=@table
+		AND NOT (c.word_meta ? 'figure_id') AND c.word_meta->>'type'<>'table_summary'
+		ORDER BY c.ordinal LIMIT 101`)
 }
 
 func (s Knowledge) CurrentChunks(ctx context.Context, scope kb.Scope, ids []string) ([]kb.Chunk, error) {

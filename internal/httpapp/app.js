@@ -22,6 +22,8 @@ async function libraries() {
     const group = element("libraries");
     const destination = element("workbook-library");
     destination.replaceChildren();
+    const wordDestination = element("word-library");
+    wordDestination.replaceChildren();
     for (const label of group.querySelectorAll("label")) label.remove();
     for (const lib of info.libraries) {
       const label = document.createElement("label");
@@ -32,8 +34,10 @@ async function libraries() {
       label.append(input, " " + lib.name);
       group.append(label);
       if (lib.keyword && lib.embedding_model) destination.add(new Option(lib.name, lib.id));
+      if (lib.keyword || lib.embedding_model) wordDestination.add(new Option(lib.name, lib.id));
     }
     element("workbook-submit").disabled = destination.length === 0;
+    element("word-submit").disabled = wordDestination.length === 0;
     const uploadStatus = element("workbook-status");
     const noDestination = "当前没有同时启用关键词和向量索引的知识库。";
     if (!destination.length) uploadStatus.textContent = noDestination;
@@ -75,6 +79,39 @@ element("workbook-upload").addEventListener("submit", async (event) => {
   }
 });
 
+element("word-upload").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = element("word-file").files[0];
+  const library = element("word-library").value;
+  if (!file || !library) return;
+  const button = element("word-submit");
+  const status = element("word-status");
+  button.disabled = true;
+  status.textContent = "正在解析并建立索引…";
+  try {
+    const name = new TextEncoder().encode(file.name.normalize("NFC"));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", name));
+    const id = "word-" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const form = new FormData();
+    form.append("file", file);
+    const response = await request("/api/knowledge-bases/" + encodeURIComponent(library) + "/word/" + id,
+      { method: "PUT", body: form });
+    const result = await response.json();
+    status.textContent = "已导入 " + result.chunks + " 个检索块。" +
+      (result.word?.warnings?.length ? " " + result.word.warnings.slice(0, 4).join("；") : "");
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+let sourceImageURL = null;
+element("source").addEventListener("close", () => {
+  if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
+  sourceImageURL = null;
+});
+
 async function showSource(reference) {
   const path = "/api/citations/" + encodeURIComponent(reference.id);
   const source = await (await request(path)).json();
@@ -84,30 +121,67 @@ async function showSource(reference) {
   element("source-title").textContent = source.title;
   element("source-body").textContent = source.content;
   preview.replaceChildren();
-  download.hidden = !source.sheet;
+  download.hidden = !source.sheet && !source.word;
   download.onclick = null;
   position.textContent = source.sheet
     ? "工作表「" + source.sheet + "」 · 第 " + source.rows.join("、") + " 行"
     : (source.section ? source.section + " · " : "") + "原文第 " + source.start_line + "–" + source.end_line + " 行";
-  if (source.sheet) {
+  if (source.sheet || source.word) {
+    download.textContent = source.word ? "下载原 Word 文档" : "下载原工作簿";
     download.onclick = async () => {
       try {
         const response = await request(path + "?view=download");
         const link = document.createElement("a");
         const url = URL.createObjectURL(await response.blob());
         link.href = url;
-        link.download = source.title;
+        const disposition = response.headers.get("Content-Disposition") || "";
+        const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+        const plain = disposition.match(/filename="?([^";]+)/i);
+        link.download = encoded ? decodeURIComponent(encoded[1]) : plain?.[1] || source.title;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } catch (error) {
         preview.textContent = error.message;
       }
     };
-    preview.textContent = "正在核对原表位置…";
+    if (source.sheet) preview.textContent = "正在核对原表位置…";
   }
   const dialog = element("source");
   dialog.dataset.citation = path;
   dialog.showModal();
+  if (source.word) {
+    const word = source.word;
+    const loc = word.figure_id ? "图片 " + word.figure_id :
+      word.table_id ? "表 " + word.table_id :
+      "正文块 " + source.start_line + "–" + source.end_line;
+    position.textContent = (source.section ? source.section + " · " : "") + loc;
+    const current = () => dialog.open && dialog.dataset.citation === path;
+    try {
+      if (word.figure_id) {
+        const meta = await (await request(path + "?view=figure")).json();
+        if (!current()) return;
+        position.textContent += " · 锚定正文块 " + meta.figure.block;
+        if (meta.figure.caption) position.textContent += " · " + meta.figure.caption;
+        if (!meta.available) { preview.textContent = "原图暂不可预览。"; return; }
+        const blob = await (await request(path + "?view=image")).blob();
+        if (!current()) return;
+        if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
+        sourceImageURL = URL.createObjectURL(blob);
+        const image = document.createElement("img");
+        image.className = "source-image";
+        image.alt = meta.figure.caption || loc;
+        image.src = sourceImageURL;
+        preview.replaceChildren(image);
+      } else if (word.table_id) {
+        const table = await (await request(path + "?view=table")).json();
+        if (!current()) return;
+        renderWordTable(preview, table, word.row_ranges || []);
+      }
+    } catch (error) {
+      if (current()) preview.textContent = error.message;
+    }
+    return;
+  }
   if (!source.sheet) return;
   try {
     const sheet = await (await request(path + "?view=worksheet")).json();
@@ -120,6 +194,25 @@ async function showSource(reference) {
       preview.replaceChildren();
     }
   }
+}
+
+function renderWordTable(target, data, ranges) {
+  const table = document.createElement("table");
+  const body = table.createTBody();
+  for (const [index, cells] of data.cells.entries()) {
+    const row = body.insertRow();
+    if (ranges.some(([start, end]) => start <= index + 1 && index + 1 <= end)) {
+      row.className = "source-highlight";
+    }
+    for (const cell of cells) {
+      const element = document.createElement(index < data.n_header ? "th" : "td");
+      element.rowSpan = cell.rowspan;
+      element.colSpan = cell.colspan;
+      element.textContent = cell.text;
+      row.append(element);
+    }
+  }
+  target.replaceChildren(table);
 }
 
 function renderWorksheet(target, records) {

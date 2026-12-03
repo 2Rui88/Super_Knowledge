@@ -31,6 +31,10 @@ models:
     name: ""
     base_url: ""
     timeout: 30s
+  vision:
+    name: ""
+    base_url: ""
+    timeout: 15s
 
 agent:
   max_rounds: 5
@@ -61,6 +65,9 @@ knowledge:
   mmr_lambda: 0.7
   chunk_runes: 800
   embedding_batch: 32
+  word_chunk_runes: 512
+  word_overlap_runes: 80
+  word_index_runes: 800
 
 memory:
   recent_count: 200

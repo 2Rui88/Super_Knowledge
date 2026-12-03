@@ -47,6 +47,26 @@ func (s Knowledge) Publish(ctx context.Context, tenant string, document kb.Docum
 		return err
 	}
 	batch := &pgx.Batch{}
+	if file := document.Word; file != nil {
+		tag, err := tx.Exec(ctx, `INSERT INTO kb_word_files
+			(tenant_id,library_id,document_id,version,filename,content,docx,figures,warnings,flows)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb) ON CONFLICT DO NOTHING`,
+			tenant, document.Library, document.ID, version, file.Filename, file.Content, file.DOCX,
+			nonNil(file.Figures), nonNil(file.Warnings), nonNil(file.Flows))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			// Keep the first publication's generated content and offsets together.
+			_, err = tx.Exec(ctx, `UPDATE kb_index_entries i SET is_enabled=true FROM kb_chunks c
+				WHERE i.tenant_id=c.tenant_id AND i.chunk_id=c.id AND c.tenant_id=$1
+				AND c.library_id=$2 AND c.document_id=$3 AND c.version=$4`, tenant, document.Library, document.ID, version)
+			if err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+	}
 	if book := document.Workbook; book != nil {
 		batch.Queue(`INSERT INTO kb_workbooks (tenant_id,library_id,document_id,version,filename,header_row,content)
 			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
@@ -54,10 +74,10 @@ func (s Knowledge) Publish(ctx context.Context, tenant string, document kb.Docum
 	}
 	for _, chunk := range chunks {
 		batch.Queue(`INSERT INTO kb_chunks
-			(tenant_id,id,library_id,document_id,version,ordinal,title,section,body,start_line,end_line,sheet,source_rows)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13::integer[],'{}')) ON CONFLICT (tenant_id,id) DO NOTHING`,
+			(tenant_id,id,library_id,document_id,version,ordinal,title,section,body,start_line,end_line,sheet,source_rows,word_meta)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13::integer[],'{}'),$14::jsonb) ON CONFLICT (tenant_id,id) DO NOTHING`,
 			tenant, chunk.ID, chunk.Library, chunk.Document, chunk.Version, chunk.Ordinal, chunk.Title,
-			chunk.Section, chunk.Body, chunk.StartLine, chunk.EndLine, chunk.Sheet, chunk.Rows)
+			chunk.Section, chunk.Body, chunk.StartLine, chunk.EndLine, chunk.Sheet, chunk.Rows, chunk.Word)
 	}
 	for _, entry := range entries {
 		var embedding any

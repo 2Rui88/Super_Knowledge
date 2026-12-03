@@ -1,0 +1,364 @@
+package kb
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+)
+
+const MaxWordBytes = 32 << 20
+const maxImageBytes = 8 << 20
+
+var (
+	ErrInvalidWord     = errors.New("invalid Word document")
+	ErrWordUnavailable = errors.New("Word dependency unavailable")
+)
+
+type WordFile struct {
+	Filename string
+	Content  []byte
+	DOCX     []byte
+	Figures  []WordFigure
+	Warnings []string
+	Flows    []WordFlow
+}
+
+type WordFigure struct {
+	ID           int      `json:"index"`
+	Block        int      `json:"block"`
+	Section      []string `json:"section_path"`
+	Kind         string   `json:"kind"`
+	Program      string   `json:"prog_id,omitempty"`
+	Part         string   `json:"part,omitempty"`
+	Preview      string   `json:"preview,omitempty"`
+	Caption      string   `json:"caption,omitempty"`
+	CaptionBlock int      `json:"caption_block,omitempty"`
+	Table        int      `json:"table_id,omitempty"`
+	Row          int      `json:"row_start,omitempty"`
+	Status       string   `json:"status,omitempty"`
+	Position     int      `json:"position,omitempty"`
+}
+
+type WordUnit struct {
+	Type     string   `json:"type"`
+	Text     string   `json:"text"`
+	Block    int      `json:"block"`
+	Section  []string `json:"section_path"`
+	Role     string   `json:"role,omitempty"`
+	Table    int      `json:"table_id,omitempty"`
+	Figure   int      `json:"figure_id,omitempty"`
+	Caption  string   `json:"caption,omitempty"`
+	RowStart int      `json:"row_start,omitempty"`
+	RowEnd   int      `json:"row_end,omitempty"`
+	Rows     [][2]int `json:"row_ranges,omitempty"`
+	Position int      `json:"position,omitempty"`
+	Level    int      `json:"level,omitempty"`
+}
+
+type WordTextSource struct {
+	Start  int    `json:"start"`
+	End    int    `json:"end"`
+	Prefix string `json:"prefix,omitempty"`
+	WordUnit
+}
+
+type WordChunkMeta struct {
+	Type    string           `json:"type"`
+	Section []string         `json:"section_path,omitempty"`
+	Table   int              `json:"table_id,omitempty"`
+	Figure  int              `json:"figure_id,omitempty"`
+	Rows    [][2]int         `json:"row_ranges,omitempty"`
+	Sources []WordTextSource `json:"sources,omitempty"`
+}
+
+type ParsedWord struct {
+	Version       string     `json:"version"`
+	Title         string     `json:"title"`
+	PropertyTitle string     `json:"property_title"`
+	Units         []WordUnit `json:"units"`
+	Tables        []struct {
+		Block int `json:"block"`
+	} `json:"tables"`
+	Figures  []WordFigure `json:"figures"`
+	Warnings []string     `json:"warnings"`
+}
+
+type WordTable struct {
+	ID         int          `json:"table_id"`
+	HeaderRows int          `json:"n_header"`
+	Cells      [][]WordCell `json:"cells"`
+}
+
+type WordCell struct {
+	Text    string `json:"text"`
+	RowSpan int    `json:"rowspan"`
+	ColSpan int    `json:"colspan"`
+}
+
+type WordParser interface {
+	ParseWord(context.Context, WordFile, int) (ParsedWord, []byte, error)
+	ParseWordTable(context.Context, []byte, int) (WordTable, error)
+}
+
+type WordRepository interface {
+	WordSource(context.Context, Scope, Chunk) (WordFile, error)
+	WordTableChunks(context.Context, Scope, Chunk) ([]Chunk, error)
+}
+
+type FigureInput struct {
+	Content   []byte
+	MediaType string
+	Caption   string
+	Section   []string
+	Context   string
+}
+
+type FigureDescription struct {
+	Description string `json:"description"`
+	Summary     string `json:"summary"`
+}
+
+type FigureDescriber interface {
+	DescribeFigure(context.Context, FigureInput) (FigureDescription, error)
+}
+
+type FlowSink interface {
+	PublishWordFlows(context.Context, string, DocumentRef, []WordFlow) error
+}
+
+func IsWord(filename string) bool {
+	return strings.EqualFold(path.Ext(filename), ".doc") || strings.EqualFold(path.Ext(filename), ".docx")
+}
+
+func (f WordFile) parsedBytes() []byte {
+	if len(f.DOCX) > 0 {
+		return f.DOCX
+	}
+	return f.Content
+}
+
+func (s Service) prepareWord(ctx context.Context, doc Document) (Document, ParsedWord, error) {
+	file := *doc.Word
+	if !IsWord(file.Filename) || len(file.Content) == 0 || len(file.Content) > MaxWordBytes || len(doc.Questions) > 0 {
+		return doc, ParsedWord{}, ErrInvalidWord
+	}
+	if s.WordParser == nil {
+		return doc, ParsedWord{}, ErrWordUnavailable
+	}
+	parseCtx, cancel := context.WithTimeout(ctx, 105*time.Second)
+	defer cancel()
+	parsed, converted, err := s.WordParser.ParseWord(parseCtx, file, max(1, s.Settings.ChunkRunes))
+	if err != nil {
+		return doc, ParsedWord{}, err
+	}
+	file.DOCX, file.Figures, file.Warnings = converted, parsed.Figures, parsed.Warnings
+	doc.Word = &file
+	if doc.Title == "" {
+		for _, title := range []string{parsed.Title, parsed.PropertyTitle, file.Filename} {
+			if strings.TrimSpace(title) != "" {
+				doc.Title = title
+				break
+			}
+		}
+	}
+	if len(file.Figures) == 0 {
+		return doc, parsed, nil
+	}
+	pkg, err := zip.NewReader(bytes.NewReader(file.parsedBytes()), int64(len(file.parsedBytes())))
+	if err != nil {
+		return doc, ParsedWord{}, fmt.Errorf("%w: %v", ErrInvalidWord, err)
+	}
+	// A bounded document-level window keeps image enrichment from blocking imports indefinitely.
+	imageCtx, stopImages := context.WithTimeout(ctx, 90*time.Second)
+	defer stopImages()
+	captions := map[int]WordFigure{}
+	var imageUnits []WordUnit
+	attempted := 0
+	for i := range file.Figures {
+		figure := &file.Figures[i]
+		if err := ctx.Err(); err != nil {
+			return doc, ParsedWord{}, err
+		}
+		switch figure.Kind {
+		case "visio":
+			flow := extractWordFlow(pkg, *figure)
+			figure.Status = flow.Status
+			file.Flows = append(file.Flows, flow)
+			captions[figure.CaptionBlock] = *figure
+		case "image":
+			figure.Status = "unavailable"
+			captions[figure.CaptionBlock] = *figure
+			if s.FigureDescriber == nil || attempted >= 64 || imageCtx.Err() != nil {
+				continue
+			}
+			data, media, err := readWordImage(pkg, figure.Preview)
+			if err != nil {
+				continue
+			}
+			attempted++
+			var surrounding string
+			for _, unit := range parsed.Units {
+				if unit.Block >= figure.Block-1 && unit.Block <= figure.Block+1 && unit.Type == "text" {
+					surrounding += unit.Text + "\n"
+					if len(surrounding) >= 4000 {
+						break
+					}
+				}
+			}
+			figureCtx, cancel := context.WithTimeout(imageCtx, 15*time.Second)
+			description, err := s.FigureDescriber.DescribeFigure(figureCtx, FigureInput{
+				Content: data, MediaType: media, Caption: figure.Caption, Section: figure.Section,
+				Context: limitRunes(surrounding, 1500),
+			})
+			cancel()
+			description.Description = strings.TrimSpace(description.Description)
+			description.Summary = strings.TrimSpace(description.Summary)
+			if err != nil || description.Description == "" || description.Summary == "" ||
+				len([]rune(description.Description)) > 2400 || len([]rune(description.Summary)) > 600 {
+				figure.Status = "failed"
+				continue
+			}
+			figure.Status = "described"
+			captions[figure.CaptionBlock] = *figure
+			parts := []string{description.Description}
+			if description.Summary != description.Description {
+				parts = append(parts, description.Summary)
+			}
+			text := strings.Join(nonempty(parts), "\n")
+			imageUnits = append(imageUnits, WordUnit{Type: "image", Text: text, Block: figure.Block,
+				Section: figure.Section, Figure: figure.ID, Table: figure.Table, RowStart: figure.Row,
+				RowEnd: figure.Row, Position: figure.Position, Caption: figure.Caption})
+		}
+	}
+	if len(captions) > 0 {
+		out := parsed.Units[:0]
+		for _, unit := range parsed.Units {
+			figure, bound := captions[unit.Block]
+			if unit.Role == "figure_caption" && bound {
+				if figure.Status == "described" {
+					continue
+				}
+				unit.Type, unit.Figure = "image", figure.ID
+			}
+			out = append(out, unit)
+		}
+		parsed.Units = out
+	}
+	parsed.Units = append(parsed.Units, imageUnits...)
+	for _, figure := range file.Figures {
+		if figure.Kind == "image" && figure.Status != "described" {
+			file.Warnings = append(file.Warnings, fmt.Sprintf("图片 %d：%s", figure.ID, figure.Status))
+			parsed.Units = append(parsed.Units, WordUnit{Type: "image_boundary", Block: figure.Block,
+				Position: figure.Position, Table: figure.Table, RowStart: figure.Row})
+		}
+	}
+	return doc, parsed, nil
+}
+
+func limitRunes(text string, limit int) string {
+	runes := []rune(text)
+	return string(runes[:min(limit, len(runes))])
+}
+
+func readWordImage(pkg *zip.Reader, part string) ([]byte, string, error) {
+	if !strings.HasPrefix(part, "word/") || path.Clean(part) != part {
+		return nil, "", ErrInvalidWord
+	}
+	data, err := readWordPart(pkg, part, maxImageBytes)
+	if err != nil {
+		return nil, "", err
+	}
+	media := http.DetectContentType(data)
+	switch media {
+	case "image/png", "image/jpeg", "image/gif":
+		config, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width < 1 || config.Height < 1 ||
+			int64(config.Width)*int64(config.Height) > 40_000_000 {
+			return nil, "", ErrInvalidWord
+		}
+		return data, media, nil
+	}
+	return nil, "", ErrInvalidWord
+}
+
+func readWordPart(pkg *zip.Reader, part string, limit int64) ([]byte, error) {
+	f, err := pkg.Open(part)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = ErrInvalidWord
+	}
+	return data, err
+}
+
+func (s Service) WordSource(ctx context.Context, scope Scope, chunk Chunk) (WordFile, error) {
+	repo, ok := s.Repository.(WordRepository)
+	if !ok || chunk.Word == nil {
+		return WordFile{}, ErrForbidden
+	}
+	return repo.WordSource(ctx, scope, chunk)
+}
+
+func (s Service) WordTable(ctx context.Context, scope Scope, chunk Chunk) (WordTable, error) {
+	if chunk.Word == nil || chunk.Word.Table <= 0 || chunk.Word.Figure != 0 || s.WordParser == nil {
+		return WordTable{}, ErrForbidden
+	}
+	file, err := s.WordSource(ctx, scope, chunk)
+	if err != nil {
+		return WordTable{}, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return s.WordParser.ParseWordTable(callCtx, file.parsedBytes(), chunk.Word.Table)
+}
+
+func (s Service) WordPicture(ctx context.Context, scope Scope, chunk Chunk) (WordFigure, []byte, string, error) {
+	if chunk.Word == nil || chunk.Word.Figure <= 0 {
+		return WordFigure{}, nil, "", ErrForbidden
+	}
+	file, err := s.WordSource(ctx, scope, chunk)
+	if err != nil {
+		return WordFigure{}, nil, "", err
+	}
+	for _, figure := range file.Figures {
+		if figure.ID != chunk.Word.Figure {
+			continue
+		}
+		pkg, err := zip.NewReader(bytes.NewReader(file.parsedBytes()), int64(len(file.parsedBytes())))
+		if err != nil {
+			return figure, nil, "", ErrInvalidWord
+		}
+		data, media, err := readWordImage(pkg, figure.Preview)
+		return figure, data, media, err
+	}
+	return WordFigure{}, nil, "", ErrForbidden
+}
+
+func (s Service) ReadWordTable(ctx context.Context, scope Scope, id string) ([]Chunk, error) {
+	repo, ok := s.Repository.(WordRepository)
+	if !ok {
+		return nil, ErrForbidden
+	}
+	focus, err := s.Repository.Chunk(ctx, scope, id, true)
+	if err != nil {
+		return nil, err
+	}
+	if focus.Word == nil || focus.Word.Table <= 0 || focus.Word.Figure != 0 {
+		return nil, ErrForbidden
+	}
+	return repo.WordTableChunks(ctx, scope, focus)
+}

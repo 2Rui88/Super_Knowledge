@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"superknowledge/config"
 	"superknowledge/internal/bootstrap"
@@ -15,7 +16,7 @@ import (
 )
 
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := execute(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -38,7 +39,7 @@ func execute(ctx context.Context, args []string) error {
 	switch command {
 	case "serve":
 	case "seed":
-		flags.StringVar(&path, "dir", "testdata/knowledge", "directory with manifest.json and Markdown or Excel documents")
+		flags.StringVar(&path, "dir", "testdata/knowledge", "directory with manifest.json and Markdown, Excel, or Word documents")
 	case "search":
 		flags.StringVar(&query, "query", "", "knowledge search query")
 		flags.StringVar(&mode, "mode", "hybrid", "hybrid, semantic, or keyword")

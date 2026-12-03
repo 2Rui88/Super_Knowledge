@@ -73,6 +73,7 @@ func (a App) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/knowledge-bases", a.authorize(a.libraries))
 	mux.HandleFunc("PUT /api/knowledge-bases/{library}/workbooks/{document}", a.authorize(a.uploadWorkbook))
+	mux.HandleFunc("PUT /api/knowledge-bases/{library}/word/{document}", a.authorize(a.uploadWord))
 	mux.HandleFunc("POST /api/sessions/{session_id}/agent-runs", a.authorize(a.start))
 	mux.HandleFunc("GET /api/agent-runs/{id}", a.authorize(a.get))
 	mux.HandleFunc("GET /api/agent-runs/{id}/events", a.authorize(a.events))
@@ -84,7 +85,7 @@ func (a App) Handler() http.Handler {
 func serve(w http.ResponseWriter, contentType string, data []byte) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 	_, _ = w.Write(data)
 }
 
@@ -223,6 +224,10 @@ func (a App) citation(w http.ResponseWriter, r *http.Request) {
 	}
 	if view := r.URL.Query().Get("view"); view != "" && chunk.Sheet != "" {
 		a.workbookSource(w, r, scope, chunk, view)
+		return
+	}
+	if view := r.URL.Query().Get("view"); view != "" && chunk.Word != nil {
+		a.wordSource(w, r, scope, chunk, view)
 		return
 	}
 	respond(w, 200, chunk)

@@ -22,10 +22,13 @@ type Embedder interface {
 }
 
 type Service struct {
-	Repository Repository
-	Embedder   Embedder
-	Settings   Settings
-	DocReader  WorkbookParser
+	Repository      Repository
+	Embedder        Embedder
+	Settings        Settings
+	DocReader       WorkbookParser
+	WordParser      WordParser
+	FigureDescriber FigureDescriber
+	FlowSink        FlowSink
 }
 
 type Scope struct {
@@ -90,23 +93,25 @@ type Document struct {
 	Title     string           `json:"title"`
 	Markdown  string           `json:"-"`
 	Workbook  *Workbook        `json:"-"`
+	Word      *WordFile        `json:"-"`
 	Tags      []string         `json:"tags"`
 	Questions map[int][]string `json:"questions,omitempty"`
 }
 
 type Chunk struct {
-	ID         string `json:"chunk_id"`
-	Library    string `json:"knowledge_base_id"`
-	Document   string `json:"document_id"`
-	Version    string `json:"version"`
-	Title      string `json:"title"`
-	Section    string `json:"section,omitempty"`
-	Body       string `json:"content"`
-	Ordinal    int    `json:"chunk_index"`
-	StartLine  int    `json:"start_line"`
-	EndLine    int    `json:"end_line"`
-	Sheet      string `json:"sheet,omitempty"`
-	Rows       []int  `json:"rows,omitempty"`
+	ID         string         `json:"chunk_id"`
+	Library    string         `json:"knowledge_base_id"`
+	Document   string         `json:"document_id"`
+	Version    string         `json:"version"`
+	Title      string         `json:"title"`
+	Section    string         `json:"section,omitempty"`
+	Body       string         `json:"content"`
+	Ordinal    int            `json:"chunk_index"`
+	StartLine  int            `json:"start_line"`
+	EndLine    int            `json:"end_line"`
+	Sheet      string         `json:"sheet,omitempty"`
+	Rows       []int          `json:"rows,omitempty"`
+	Word       *WordChunkMeta `json:"word,omitempty"`
 	exactTerms []string
 }
 
@@ -153,6 +158,9 @@ type Settings struct {
 	MMRLambda        float64 `yaml:"mmr_lambda"`
 	ChunkRunes       int     `yaml:"chunk_runes"`
 	EmbeddingBatch   int     `yaml:"embedding_batch"`
+	WordChunkRunes   int     `yaml:"word_chunk_runes"`
+	WordOverlapRunes int     `yaml:"word_overlap_runes"`
+	WordIndexRunes   int     `yaml:"word_index_runes"`
 }
 
 type Candidate struct {

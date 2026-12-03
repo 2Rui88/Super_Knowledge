@@ -40,6 +40,22 @@ CREATE TABLE IF NOT EXISTS kb_chunks (
 
 ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS sheet text NOT NULL DEFAULT '';
 ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS source_rows integer[] NOT NULL DEFAULT '{}';
+ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS word_meta jsonb;
+
+CREATE TABLE IF NOT EXISTS kb_word_files (
+    tenant_id text NOT NULL,
+    library_id text NOT NULL,
+    document_id text NOT NULL,
+    version text NOT NULL,
+    filename text NOT NULL,
+    content bytea NOT NULL,
+    docx bytea,
+    figures jsonb NOT NULL,
+    warnings jsonb NOT NULL,
+    flows jsonb NOT NULL,
+    PRIMARY KEY (tenant_id,library_id,document_id,version),
+    FOREIGN KEY (tenant_id,library_id,document_id) REFERENCES kb_documents (tenant_id,library_id,id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS kb_workbooks (
     tenant_id text NOT NULL,

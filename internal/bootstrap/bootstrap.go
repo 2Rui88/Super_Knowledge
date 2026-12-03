@@ -49,6 +49,7 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 	}
 	var chat model.Chat = demo.Model{}
 	var embeddings kb.Embedder = demo.Embedder{}
+	var vision kb.FigureDescriber
 	modelName := "本地链路测试模型"
 	if options := settings.Models.Chat; options.Name != "" {
 		chat = provider.Client{BaseURL: options.BaseURL, APIKey: options.APIKey, ChatModel: options.Name,
@@ -59,9 +60,14 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 		embeddings = provider.Client{BaseURL: options.BaseURL, APIKey: options.APIKey, EmbeddingModel: options.Name,
 			HTTP: &http.Client{Timeout: options.Timeout}}
 	}
+	if options := settings.Models.Vision; options.Name != "" {
+		vision = provider.Client{BaseURL: options.BaseURL, APIKey: options.APIKey, ChatModel: options.Name,
+			HTTP: &http.Client{Timeout: options.Timeout}}
+	}
 	return &Application{settings: settings, close: pool.Close, chat: chat, modelName: modelName,
-		knowledge: kb.Service{Repository: postgres.Knowledge{Pool: pool}, Embedder: embeddings, Settings: settings.Knowledge, DocReader: docreader.Reader{}},
-		runs:      postgres.Runs{Pool: pool}}, nil
+		knowledge: kb.Service{Repository: postgres.Knowledge{Pool: pool}, Embedder: embeddings, Settings: settings.Knowledge,
+			DocReader: docreader.Reader{}, WordParser: docreader.Reader{}, FigureDescriber: vision},
+		runs: postgres.Runs{Pool: pool}}, nil
 }
 
 func (app *Application) Close() { app.close() }

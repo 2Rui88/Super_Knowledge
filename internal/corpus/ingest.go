@@ -68,6 +68,8 @@ func Ingest(ctx context.Context, s Writer, embeddingModel, tenant, dir string) (
 		}
 		if kb.IsExcel(item.File) {
 			item.Workbook = &kb.Workbook{Filename: filepath.Base(item.File), Content: payload, HeaderRow: item.HeaderRow}
+		} else if kb.IsWord(item.File) {
+			item.Word = &kb.WordFile{Filename: filepath.Base(item.File), Content: payload}
 		} else {
 			item.Markdown = string(payload)
 		}

@@ -67,6 +67,7 @@ type Model struct {
 type Models struct {
 	Chat      Model `yaml:"chat"`
 	Embedding Model `yaml:"embedding"`
+	Vision    Model `yaml:"vision"`
 }
 
 type Settings struct {
@@ -141,6 +142,7 @@ func (s *Settings) loadEnvironment() error {
 		{"SK_TENANT", &s.Identity.Tenant}, {"SK_ACTOR", &s.Identity.Actor}, {"SK_AGENT", &s.Identity.Agent},
 		{"SK_ADDR", &s.HTTP.Address}, {"SK_DATABASE_URL", &s.Database.URL}, {"SK_REDIS_URL", &s.Redis.URL},
 		{"SK_MODEL_BASE_URL", &s.Models.Chat.BaseURL}, {"SK_EMBEDDING_BASE_URL", &s.Models.Embedding.BaseURL},
+		{"SK_VISION_BASE_URL", &s.Models.Vision.BaseURL},
 	} {
 		if value := strings.TrimSpace(os.Getenv(field.key)); value != "" {
 			*field.target = value
@@ -152,6 +154,7 @@ func (s *Settings) loadEnvironment() error {
 	}{
 		{"SK_CHAT_MODEL", &s.Models.Chat.Name}, {"SK_EMBEDDING_MODEL", &s.Models.Embedding.Name},
 		{"SK_MODEL_API_KEY", &s.Models.Chat.APIKey}, {"SK_EMBEDDING_API_KEY", &s.Models.Embedding.APIKey},
+		{"SK_VISION_MODEL", &s.Models.Vision.Name}, {"SK_VISION_API_KEY", &s.Models.Vision.APIKey},
 		{"SK_API_TOKEN", &s.HTTP.Token},
 	} {
 		if value, found := os.LookupEnv(field.key); found {
@@ -208,7 +211,7 @@ func (s Settings) Validate() error {
 	for _, entry := range []struct {
 		name  string
 		value Model
-	}{{"chat", s.Models.Chat}, {"embedding", s.Models.Embedding}} {
+	}{{"chat", s.Models.Chat}, {"embedding", s.Models.Embedding}, {"vision", s.Models.Vision}} {
 		if entry.value.Name == "" {
 			continue
 		}
@@ -225,7 +228,7 @@ func (s Settings) Validate() error {
 		{"http.shutdown_timeout", s.HTTP.ShutdownTimeout}, {"http.stream_poll", s.HTTP.StreamPoll},
 		{"http.stream_heartbeat", s.HTTP.StreamHeartbeat}, {"database.setup_timeout", s.Database.SetupTimeout},
 		{"redis.operation_timeout", s.Redis.OperationTimeout}, {"models.chat.timeout", s.Models.Chat.Timeout},
-		{"models.embedding.timeout", s.Models.Embedding.Timeout}, {"agent.tool_timeout", s.Agent.ToolTimeout},
+		{"models.embedding.timeout", s.Models.Embedding.Timeout}, {"models.vision.timeout", s.Models.Vision.Timeout}, {"agent.tool_timeout", s.Agent.ToolTimeout},
 		{"worker.poll_interval", s.Worker.PollInterval}, {"worker.maintenance_interval", s.Worker.MaintenanceInterval},
 		{"worker.run_timeout", s.Worker.RunTimeout}, {"worker.stale_grace", s.Worker.StaleGrace},
 		{"worker.summary_timeout", s.Worker.SummaryTimeout}, {"worker.persist_timeout", s.Worker.PersistTimeout},
@@ -244,6 +247,7 @@ func (s Settings) Validate() error {
 	if k.DefaultLimit < 1 || k.DefaultLimit > 30 || k.Matches < 1 || k.Matches > 500 ||
 		k.RecallMultiplier < 1 || k.RecallMultiplier > 500 || k.RecallLimit < 1 || k.RecallLimit > 500 ||
 		k.GroupConcurrency < 1 || k.ChunkRunes < 1 || k.EmbeddingBatch < 1 ||
+		k.WordChunkRunes < 0 || k.WordOverlapRunes < 0 || k.WordIndexRunes < 0 ||
 		!inRange(k.VectorThreshold, -1, 1) || !inRange(k.MMRLambda, 0, 1) ||
 		!inRange(k.RRFConstant, 0, math.MaxFloat64) || !inRange(k.VectorWeight, 0, 1) ||
 		!inRange(k.KeywordWeight, 0, 1) || k.VectorWeight+k.KeywordWeight == 0 {

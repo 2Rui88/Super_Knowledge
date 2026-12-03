@@ -1,11 +1,22 @@
 # Super_Knowledge 运行与链路测试
 
-## 启动并生成知识库
+## 使用 Docker 启动并生成知识库
 
-在项目根目录运行以下命令。需要 Go 1.25 或更新版本，以及运行中的 Docker。
+在项目根目录运行以下命令。Compose 会构建应用镜像，并启动 ParadeDB 和 Redis。应用镜像包含 Go 服务、Python DocReader、LibreOffice 和中文字体。
 
 ```powershell
-docker compose up -d --wait
+docker compose up -d --build --wait
+docker compose run --rm app seed
+```
+
+打开 [本地智能推理页面](http://127.0.0.1:8090/)，在「资料范围与连接」中填写访问令牌。默认仅映射本机地址，令牌为 `super-knowledge-local`，可以通过环境变量或本地 `.env` 的 `SK_API_TOKEN` 修改。示例语料由 `seed` 显式导入。应用、PostgreSQL 和 Redis 的宿主机端口分别可由 `SK_APP_PORT`、`SK_POSTGRES_PORT` 和 `SK_REDIS_PORT` 覆盖，容器之间使用 Compose 的服务名和容器端口。PostgreSQL 使用命名卷存储索引、原始上传文档和引用记录。
+
+## 使用宿主机运行 Go 服务
+
+只启动 Compose 的数据库和缓存，再在宿主机运行 Go 服务。需要 Go 1.25 或更新版本。若 Docker 版应用已占用 8090，先运行 `docker compose stop app`。
+
+```powershell
+docker compose up -d --wait postgres redis
 go run ./cmd/super-knowledge seed
 go run ./cmd/super-knowledge serve
 ```
@@ -16,7 +27,7 @@ go run ./cmd/super-knowledge serve
 
 ## 导入 Excel 并检查原表引用
 
-先在应用使用的 Python 中安装 DocReader 依赖，再从项目根目录启动服务。
+Docker 版应用自带 DocReader。使用宿主机版时，先在应用使用的 Python 中安装依赖。
 
 ```powershell
 python -m pip install -r docreader/requirements.txt
@@ -26,6 +37,14 @@ go run ./cmd/super-knowledge serve
 在页面展开「导入 Excel」，选择同时启用了关键词和向量索引的知识库，以及 [订单样例工作簿](../testdata/workbooks/订单样例.xlsx)，表头行号填 1。问「O003 的金额和状态是什么」，点击引用可核对「7月」工作表第 5 行，并下载该版本的原文件。同一知识库中重新上传同名文件会更新该文档。Excel 按工作表和完整记录切块，默认字符预算沿用 `knowledge.chunk_runes`。
 
 通过 API 导入时，使用 `PUT /api/knowledge-bases/{library}/workbooks/{document}`，提交 multipart 字段 `file` 和可选的 `header_row`。用同一文档 ID 重新上传可发布新版本。设置了 `SK_API_TOKEN` 时继续使用 Bearer 令牌。语料清单也接受 `.xlsx`、`.xls` 和可选 `header_row`。可用 `SK_DOCREADER_PYTHON` 指定 Python 可执行文件，从项目根目录以外运行时用 `SK_DOCREADER_DIR` 指向存有 `docreader/` 的目录。
+
+## 导入 Word 并检查引用
+
+在页面展开「导入 Word」，选择知识库并上传 `.docx` 或 `.doc`。也可通过 `PUT /api/knowledge-bases/{library}/word/{document}` 上传 multipart 字段 `file`。Docker 版应用已配置 LibreOffice。宿主机解析旧版 `.doc` 时，可用 `SK_DOCREADER_SOFFICE` 指定 `soffice` 的路径。
+
+表格结论的引用可打开原表并高亮原行，图片引用可打开对应的嵌入图片。启用普通图片描述时，配置 `SK_VISION_BASE_URL`、`SK_VISION_MODEL` 和 `SK_VISION_API_KEY`，使用支持图片输入的 OpenAI 兼容模型。视觉模型未配置时仍可导入正文和表格。Visio 结构从可读的 `.vsdx` 源部件解析，结果包含在导入报告中。接入流程图存储时，应用可实现 `kb.FlowSink`。
+
+Word 的字符预算可通过 `knowledge.word_chunk_runes`、`knowledge.word_overlap_runes` 和 `knowledge.word_index_runes` 调整。最后一项包含标题和章节前缀，部署时应按实际嵌入模型的输入限制调整。
 
 ## 单独检查检索工具
 
@@ -67,7 +86,7 @@ go test -count=1 -v ./...
 go run ./cmd/super-knowledge serve -config ./config/application.yaml
 ```
 
-访问令牌和模型 API 密钥通过环境变量注入。`compose.yaml` 定义本地 PostgreSQL、Redis 的镜像、端口映射和运行环境。调整 Compose 端口时，应用连接地址也要指向新端口。
+访问令牌和模型 API 密钥通过环境变量注入。使用 Compose 时，可通过宿主机环境或本地 `.env` 设置下表中的模型参数。修改环境变量后运行 `docker compose up -d app`，让容器读取更新后的配置。模型名称为空时使用本地测试聊天与向量模型，普通图片保留原图和题注。
 
 
 默认运行用可重复的本地测试模型和确定性的 384 维向量生成器。模型根据实际工具结果组装示例回答，数据库、切块、召回、补读、引用和流式接口走同一套实现。测试向量使用示例语料的同义表达和文本特征，供链路验证。
@@ -78,6 +97,7 @@ go run ./cmd/super-knowledge serve -config ./config/application.yaml
 | `SK_MODEL_BASE_URL`、`SK_MODEL_API_KEY` | 聊天模型的接口地址和密钥。接口地址应包含兼容服务所需的版本前缀，例如 `/v1`。 |
 | `SK_EMBEDDING_MODEL` | 使用支持返回 384 维向量的兼容 Embedding 模型。 |
 | `SK_EMBEDDING_BASE_URL`、`SK_EMBEDDING_API_KEY` | Embedding 接口独立配置，可沿用聊天模型的地址和密钥。 |
+| `SK_VISION_MODEL`、`SK_VISION_BASE_URL`、`SK_VISION_API_KEY` | 普通图片描述使用的 OpenAI 兼容视觉模型、接口地址和密钥。 |
 | `SK_CONTEXT_TOKENS`、`SK_OUTPUT_TOKENS` | 按模型能力配置窗口和输出上限。默认分别为 128,000 和 4,096。 |
 | `SK_DATABASE_URL`、`SK_REDIS_URL` | 覆盖 Compose 提供的本地连接地址。 |
 | `SK_TENANT`、`SK_ACTOR`、`SK_AGENT` | 服务实例绑定的租户、调用者和 Agent。 |
