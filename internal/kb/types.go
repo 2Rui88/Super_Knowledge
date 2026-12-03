@@ -111,6 +111,7 @@ type Chunk struct {
 	EndLine    int            `json:"end_line"`
 	Sheet      string         `json:"sheet,omitempty"`
 	Rows       []int          `json:"rows,omitempty"`
+	PDF        *PDFLocation   `json:"pdf,omitempty"`
 	Word       *WordChunkMeta `json:"word,omitempty"`
 	exactTerms []string
 }

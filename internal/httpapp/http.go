@@ -40,17 +40,20 @@ type Knowledge interface {
 type Stopper interface{ Cancel(string) }
 
 type App struct {
-	Store           Runs
-	Knowledge       Knowledge
-	Worker          Stopper
-	Principal       run.Key
-	Libraries       []string
-	Token           string
-	ModelName       string
-	Log             *slog.Logger
-	Ping            func(context.Context) error
-	StreamPoll      time.Duration
-	StreamHeartbeat time.Duration
+	PDF              kb.PDFStore
+	PDFPreview       func(context.Context, []byte, kb.PDFLocation) ([]byte, error)
+	PDFVisionEnabled bool
+	Store            Runs
+	Knowledge        Knowledge
+	Worker           Stopper
+	Principal        run.Key
+	Libraries        []string
+	Token            string
+	ModelName        string
+	Log              *slog.Logger
+	Ping             func(context.Context) error
+	StreamPoll       time.Duration
+	StreamHeartbeat  time.Duration
 }
 
 //go:embed app.js
@@ -73,6 +76,9 @@ func (a App) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/knowledge-bases", a.authorize(a.libraries))
 	mux.HandleFunc("PUT /api/knowledge-bases/{library}/workbooks/{document}", a.authorize(a.uploadWorkbook))
+	mux.HandleFunc("GET /api/knowledge-bases/{library}/pdfs/{document}/original", a.authorize(a.pdfOriginal))
+	mux.HandleFunc("POST /api/knowledge-bases/{library}/pdfs", a.authorize(a.uploadPDF))
+	mux.HandleFunc("GET /api/knowledge-bases/{library}/pdfs/{document}", a.authorize(a.pdfStatus))
 	mux.HandleFunc("PUT /api/knowledge-bases/{library}/word/{document}", a.authorize(a.uploadWord))
 	mux.HandleFunc("POST /api/sessions/{session_id}/agent-runs", a.authorize(a.start))
 	mux.HandleFunc("GET /api/agent-runs/{id}", a.authorize(a.get))
@@ -220,6 +226,10 @@ func (a App) citation(w http.ResponseWriter, r *http.Request) {
 	chunk, err := a.Knowledge.Chunk(r.Context(), scope, id, false)
 	if err != nil {
 		a.failure(w, err)
+		return
+	}
+	if (r.URL.Query().Get("view") == "pdf" || r.URL.Query().Get("view") == "page") && chunk.PDF != nil {
+		a.pdfSource(w, r, scope, chunk)
 		return
 	}
 	if view := r.URL.Query().Get("view"); view != "" && chunk.Sheet != "" {

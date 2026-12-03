@@ -10,7 +10,7 @@ import (
 )
 
 const docJoin = `JOIN kb_documents d ON d.tenant_id=c.tenant_id AND d.library_id=c.library_id AND d.id=c.document_id`
-const chunkColumns = `c.id,c.library_id,c.document_id,c.version,c.title,c.section,c.body,c.ordinal,c.start_line,c.end_line,c.sheet,c.source_rows,c.word_meta`
+const chunkColumns = `c.id,c.library_id,c.document_id,c.version,c.title,c.section,c.body,c.ordinal,c.start_line,c.end_line,c.sheet,c.source_rows,c.word_meta,c.pdf_meta`
 const chunkScope = `c.tenant_id=@tenant AND c.library_id=ANY(@libraries) AND d.active
 	AND (cardinality(@documents::text[])=0 OR c.document_id=ANY(@documents))
 	AND (cardinality(@tags::text[])=0 OR d.tags && @tags)`
@@ -88,7 +88,7 @@ type scanner interface{ Scan(...any) error }
 
 func scanChunk(row scanner, chunk *kb.Chunk) error {
 	return row.Scan(&chunk.ID, &chunk.Library, &chunk.Document, &chunk.Version, &chunk.Title, &chunk.Section,
-		&chunk.Body, &chunk.Ordinal, &chunk.StartLine, &chunk.EndLine, &chunk.Sheet, &chunk.Rows, &chunk.Word)
+		&chunk.Body, &chunk.Ordinal, &chunk.StartLine, &chunk.EndLine, &chunk.Sheet, &chunk.Rows, &chunk.Word, &chunk.PDF)
 }
 
 func (s Knowledge) WordSource(ctx context.Context, scope kb.Scope, chunk kb.Chunk) (kb.WordFile, error) {

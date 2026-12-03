@@ -112,7 +112,11 @@ func (app *Application) Serve(ctx context.Context) error {
 			return history.Refresh(ctx, key, app.chat, agent.SummaryPrompt)
 		},
 	}
-	httpAPI := httpapp.App{Store: app.runs, Knowledge: app.knowledge, Worker: workers, Principal: principal,
+	pdf := kb.PDFPipeline{Store: postgres.Knowledge{Pool: app.runs.Pool}, Reader: docreader.Reader{}, Embedder: app.knowledge.Embedder}
+	if v := s.Models.Vision; v.BaseURL != "" {
+		pdf.Vision = provider.Client{BaseURL: v.BaseURL, APIKey: v.APIKey, HTTP: &http.Client{Timeout: v.Timeout}}
+	}
+	httpAPI := httpapp.App{PDF: pdf.Store, PDFPreview: docreader.Reader{}.PDFPreview, PDFVisionEnabled: pdf.Vision != nil, Store: app.runs, Knowledge: app.knowledge, Worker: workers, Principal: principal,
 		Libraries: s.Identity.AllowedLibraries, Token: s.HTTP.Token, ModelName: app.modelName, Log: logger,
 		Ping: app.runs.Pool.Ping, StreamPoll: s.HTTP.StreamPoll, StreamHeartbeat: s.HTTP.StreamHeartbeat}
 
@@ -123,6 +127,11 @@ func (app *Application) Serve(ctx context.Context) error {
 	server := &http.Server{Handler: httpAPI.Handler(), ReadHeaderTimeout: s.HTTP.ReadHeaderTimeout, IdleTimeout: s.HTTP.IdleTimeout}
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	defer stopWorker()
+	pdfDone := make(chan struct{})
+	go func() {
+		defer close(pdfDone)
+		pdf.Work(workerCtx, func(err error) { logger.Warn("PDF worker", "error", err) })
+	}()
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); workers.Work(workerCtx) }()
 	serverDone := make(chan error, 1)
@@ -136,6 +145,7 @@ func (app *Application) Serve(ctx context.Context) error {
 	defer stopShutdown()
 	_ = server.Shutdown(shutdown)
 	stopWorker()
+	<-pdfDone
 	<-workerDone
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

@@ -212,7 +212,7 @@ func (s Settings) Validate() error {
 		name  string
 		value Model
 	}{{"chat", s.Models.Chat}, {"embedding", s.Models.Embedding}, {"vision", s.Models.Vision}} {
-		if entry.value.Name == "" {
+		if entry.value.Name == "" && (entry.name != "vision" || entry.value.BaseURL == "") {
 			continue
 		}
 		u, err := url.Parse(entry.value.BaseURL)

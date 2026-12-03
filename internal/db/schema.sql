@@ -42,6 +42,28 @@ ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS sheet text NOT NULL DEFAULT '';
 ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS source_rows integer[] NOT NULL DEFAULT '{}';
 ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS word_meta jsonb;
 
+ALTER TABLE kb_chunks ADD COLUMN IF NOT EXISTS pdf_meta jsonb;
+
+CREATE TABLE IF NOT EXISTS kb_pdf_files (
+    tenant text NOT NULL, library text NOT NULL, document text NOT NULL,
+    filename text NOT NULL, version text NOT NULL, source_id text NOT NULL, content bytea NOT NULL,
+    chunk_count integer NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant,library,document),
+    FOREIGN KEY (tenant,library,source_id) REFERENCES kb_documents(tenant_id,library_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS kb_pdf_tasks (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant text NOT NULL, library text NOT NULL, document text NOT NULL,
+    page integer NOT NULL CHECK (page>0),
+    kind text NOT NULL CHECK (kind IN ('page','scan','image')),
+    state text NOT NULL DEFAULT 'pending',
+    box float8[] NOT NULL DEFAULT '{0,0,0,0}', jpeg bytea,
+    error text NOT NULL DEFAULT '', chunks integer NOT NULL DEFAULT 0,
+    FOREIGN KEY (tenant,library,document) REFERENCES kb_pdf_files ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS kb_pdf_pending ON kb_pdf_tasks(kind,id) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS kb_pdf_task_document ON kb_pdf_tasks(tenant,library,document);
+
 CREATE TABLE IF NOT EXISTS kb_word_files (
     tenant_id text NOT NULL,
     library_id text NOT NULL,
