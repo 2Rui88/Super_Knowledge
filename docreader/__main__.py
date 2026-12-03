@@ -1,3 +1,4 @@
+from contextlib import redirect_stdout
 import json
 import sys
 
@@ -9,6 +10,20 @@ MAX_BYTES = 16 << 20
 
 def main():
     extension, header = sys.argv[1:]
+    if extension == "pdf-preview":
+        from .parsers.pdf import preview
+        sys.stdout.buffer.write(preview(sys.stdin.buffer.read((32 << 20) + 1), json.loads(header)))
+        return
+    if extension == "pdf-page":
+        data = sys.stdin.buffer.read((32 << 20) + 1)
+        if len(data) > 32 << 20:
+            raise ValueError("PDF exceeds the upload limit")
+        # Layout helpers may print diagnostics; stdout is the JSON transport.
+        with redirect_stdout(sys.stderr):
+            from .parsers.pdf import parse_page
+            page = parse_page(data, int(header))
+        sys.stdout.buffer.write(json.dumps(page, ensure_ascii=False).encode("utf-8"))
+        return
     if extension in {"word", "word-table"}:
         from .word_cli import main as word_main
 
