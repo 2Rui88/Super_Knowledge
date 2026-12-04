@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"superknowledge/internal/agent"
+	"superknowledge/internal/httpapp"
 	"superknowledge/internal/jobs"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/memory"
@@ -37,14 +38,15 @@ type Identity struct {
 }
 
 type HTTP struct {
-	AdminToken        string        `yaml:"-"`
-	Address           string        `yaml:"address"`
-	Token             string        `yaml:"-"`
-	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
-	IdleTimeout       time.Duration `yaml:"idle_timeout"`
-	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
-	StreamPoll        time.Duration `yaml:"stream_poll"`
-	StreamHeartbeat   time.Duration `yaml:"stream_heartbeat"`
+	AdminToken        string                  `yaml:"-"`
+	Address           string                  `yaml:"address"`
+	Token             string                  `yaml:"-"`
+	ReadHeaderTimeout time.Duration           `yaml:"read_header_timeout"`
+	IdleTimeout       time.Duration           `yaml:"idle_timeout"`
+	ShutdownTimeout   time.Duration           `yaml:"shutdown_timeout"`
+	StreamPoll        time.Duration           `yaml:"stream_poll"`
+	StreamHeartbeat   time.Duration           `yaml:"stream_heartbeat"`
+	Browser           httpapp.BrowserSettings `yaml:"browser"`
 }
 
 type Database struct {
@@ -277,6 +279,12 @@ func (s Settings) Validate() error {
 		if field.value <= 0 {
 			return fmt.Errorf("%s must be a positive duration", field.name)
 		}
+	}
+	browser := s.HTTP.Browser
+	if browser.IngestionPoll < time.Millisecond || browser.StreamPoll < time.Millisecond ||
+		browser.ReconnectDelay < time.Millisecond || browser.ReconnectTries < 0 ||
+		browser.PDFURLLifetime < time.Millisecond || browser.DownloadURLLife < time.Millisecond {
+		return errors.New("invalid http.browser polling, reconnect or URL lifetime settings")
 	}
 	if s.Redis.HistoryTTL < time.Second || s.Redis.SummaryTTL < time.Second {
 		return errors.New("redis TTL values must be at least one second")

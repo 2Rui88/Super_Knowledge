@@ -3,6 +3,8 @@ const token = element("token");
 token.value = sessionStorage.getItem("sk-token") || "";
 let session = sessionStorage.getItem("sk-session") || crypto.randomUUID();
 let active = null;
+let lastAnswer = "";
+let lastCitations = [];
 sessionStorage.setItem("sk-session", session);
 
 async function request(path, options = {}) {
@@ -20,18 +22,21 @@ async function libraries() {
   try {
     const info = await (await request("/api/knowledge-bases")).json();
     const group = element("libraries");
+    const remembered = new Map(Array.from(group.querySelectorAll("input"), item => [item.value, item.checked]));
     const destination = element("workbook-library");
     destination.replaceChildren();
     const wordDestination = element("word-library");
     wordDestination.replaceChildren();
     element("pdf-library").replaceChildren();
     for (const label of group.querySelectorAll("label")) label.remove();
+    element("library-empty").hidden = info.libraries.length > 0;
+    element("library-empty").textContent = "当前没有可用知识库";
     for (const lib of info.libraries) {
       const label = document.createElement("label");
       const input = document.createElement("input");
       input.type = "checkbox";
       input.value = lib.id;
-      input.checked = true;
+      input.checked = remembered.get(lib.id) ?? true;
       label.append(input, " " + lib.name);
       group.append(label);
       if (lib.keyword && lib.embedding_model) destination.add(new Option(lib.name, lib.id));
@@ -40,19 +45,46 @@ async function libraries() {
     }
     element("workbook-submit").disabled = destination.length === 0;
     element("word-submit").disabled = wordDestination.length === 0;
+    element("pdf-submit").disabled = element("pdf-library").length === 0;
     const uploadStatus = element("workbook-status");
     const noDestination = "当前没有同时启用关键词和向量索引的知识库。";
     if (!destination.length) uploadStatus.textContent = noDestination;
     else if (uploadStatus.textContent === noDestination) uploadStatus.textContent = "";
     element("connection").textContent = "模型 · " + info.model;
+    element("connection-settings").dataset.state = "ready";
   } catch (error) {
     element("connection").textContent = error.message;
+    element("connection-settings").dataset.state = "error";
+    if (!token.value) element("connection-settings").open = true;
   }
 }
-token.addEventListener("change", () => {
+function connect() {
   sessionStorage.setItem("sk-token", token.value);
-  libraries();
+  return libraries();
+}
+token.addEventListener("change", connect);
+element("connect").addEventListener("click", connect);
+token.addEventListener("keydown", event => {
+  if (event.key === "Enter") { event.preventDefault(); connect(); }
 });
+element("open-imports").addEventListener("click", () => element("imports").showModal());
+element("close-imports").addEventListener("click", () => element("imports").close());
+for (const button of document.querySelectorAll("[data-import]")) {
+  button.addEventListener("click", () => {
+    for (const tab of document.querySelectorAll("[data-import]")) {
+      const selected = tab === button;
+      tab.setAttribute("aria-pressed", String(selected));
+      element(tab.dataset.import + "-upload").hidden = !selected;
+    }
+  });
+}
+for (const button of document.querySelectorAll("[data-question]")) {
+  button.addEventListener("click", () => {
+    const question = element("question");
+    question.value = button.dataset.question;
+    question.focus();
+  });
+}
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const libraryPath = (library) => "/api/knowledge-bases/" + encodeURIComponent(library);
@@ -75,7 +107,7 @@ async function monitorIngestion(library, job, status, button) {
     } else {
       status.textContent = job.state === "queued" ? "等待处理…" : "正在解析并建立索引…";
     }
-    await delay(1500);
+    await delay(browserSettings.ingestionPoll);
     job = await (await request(base + encodeURIComponent(job.id))).json();
   }
   const failedPages = job.pdf?.failed_pages || [];
@@ -161,7 +193,7 @@ element("pdf-upload").addEventListener("submit", async (event) => {
         const response = await request(path + "/" + encodeURIComponent(job.id) + "/original");
         const url = URL.createObjectURL(await response.blob());
         tab.location.replace(url);
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        setTimeout(() => URL.revokeObjectURL(url), browserSettings.pdfURLLifetime);
       } catch (error) { tab.close(); status.textContent = error.message; }
     };
     await monitorIngestion(library, job, status, button);
@@ -173,128 +205,222 @@ element("pdf-upload").addEventListener("submit", async (event) => {
 });
 
 let sourceImageURL = null;
-element("source").addEventListener("close", () => {
+let sourceRequest = 0;
+const sourcePanel = element("source");
+const clearSourceURL = () => {
   if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
   sourceImageURL = null;
+};
+sourcePanel.addEventListener("close", () => {
+  if (sourcePanel.open) return;
+  sourceRequest++;
+  document.body.classList.remove("source-open");
+  clearSourceURL();
+  for (const button of document.querySelectorAll(".citation-button.active")) button.classList.remove("active");
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && sourcePanel.open && !element("imports").open) sourcePanel.close();
 });
 
-async function showSource(reference) {
+function renderInlineTable(inline, title, render) {
+  if (!inline?.isConnected) return;
+  const heading = document.createElement("h3");
+  heading.textContent = "原文表格 · " + title;
+  const table = document.createElement("div");
+  table.className = "inline-table";
+  render(table);
+  inline.classList.add("table-preview");
+  inline.replaceChildren(heading, table);
+  inline.hidden = false;
+}
+
+function renderSourceExcerpt(target, content, names) {
+  target.replaceChildren();
+  const cited = new Set(names || []);
+  const lines = String(content || "").split("\n");
+  lines.forEach((line, index) => {
+    const name = line.trimStart().match(/^「([^」]+)」/)?.[1];
+    if (name && cited.has(name)) {
+      const marked = document.createElement("mark");
+      marked.textContent = line;
+      target.append(marked);
+    } else {
+      target.append(line);
+    }
+    if (index < lines.length - 1) target.append("\n");
+  });
+}
+
+async function showSource(reference, references = [reference], inline = element("inline-source")) {
+  const ticket = ++sourceRequest;
+  const current = () => sourcePanel.open && ticket === sourceRequest;
   const path = "/api/citations/" + encodeURIComponent(reference.id);
-  const source = await (await request(path)).json();
   const preview = element("source-worksheet");
   const position = element("source-position");
   const download = element("source-download");
-  element("source-title").textContent = source.title;
-  element("source-body").textContent = source.content;
+  const sourceBody = element("source-body");
+  const tabs = element("source-tabs");
+  const sourceIndex = Math.max(0, references.findIndex(item => item.id === reference.id));
+  if (inline) {
+    inline.classList.remove("table-preview");
+    inline.replaceChildren();
+    inline.hidden = true;
+  }
+  clearSourceURL();
+  element("source-title").textContent = reference.title || "原文片段";
+  element("source-index").textContent = "第 " + (sourceIndex + 1) + " 条，共 " + references.length + " 条";
+  position.textContent = "正在加载原文…";
+  sourceBody.textContent = "";
+  element("source-excerpt-title").hidden = true;
   preview.replaceChildren();
-  download.hidden = !source.sheet && !source.word;
+  download.hidden = true;
   download.onclick = null;
-  position.textContent = source.sheet
-    ? "工作表「" + source.sheet + "」 · 第 " + source.rows.join("、") + " 行"
-    : (source.section ? source.section + " · " : "") + "原文第 " + source.start_line + "–" + source.end_line + " 行";
-  if (source.sheet || source.word) {
-    download.textContent = source.word ? "下载原 Word 文档" : "下载原工作簿";
-    download.onclick = async () => {
+  tabs.replaceChildren();
+  tabs.hidden = references.length < 2;
+  references.forEach((item, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "引用 " + (index + 1);
+    button.setAttribute("aria-current", String(item.id === reference.id));
+    button.addEventListener("click", () => showSource(item, references, inline));
+    tabs.append(button);
+  });
+  for (const button of document.querySelectorAll(".citation-button")) {
+    button.classList.toggle("active", button.dataset.citationId === reference.id);
+  }
+  if (!sourcePanel.open) {
+    if (matchMedia("(min-width:75rem)").matches) sourcePanel.show();
+    else sourcePanel.showModal();
+  }
+  document.body.classList.add("source-open");
+  sourcePanel.querySelector(".source-main").scrollTop = 0;
+  try {
+    const source = await (await request(path)).json();
+    if (!current()) return;
+    element("source-title").textContent = source.title || reference.title;
+    element("source-excerpt-title").hidden = !source.content;
+    renderSourceExcerpt(sourceBody, source.content, source.citation_nodes);
+    position.textContent = source.sheet
+      ? "工作表「" + source.sheet + "」 · 第 " + (source.rows || []).join("、") + " 行"
+      : (source.section ? source.section + " · " : "") + "原文第 " + source.start_line + "–" + source.end_line + " 行";
+    if (source.sheet || source.word) {
+      download.hidden = false;
+      download.textContent = source.word ? "下载原 Word 文档" : "下载原工作簿";
+      download.onclick = async () => {
+        try {
+          const response = await request(path + "?view=download");
+          const link = document.createElement("a");
+          const url = URL.createObjectURL(await response.blob());
+          link.href = url;
+          const disposition = response.headers.get("Content-Disposition") || "";
+          const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+          const plain = disposition.match(/filename="?([^";]+)/i);
+          link.download = encoded ? decodeURIComponent(encoded[1]) : plain?.[1] || source.title;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), browserSettings.downloadURLLifetime);
+        } catch (error) {
+          if (current()) position.textContent = error.message;
+        }
+      };
+    }
+    if (source.pdf) {
+      position.textContent = "PDF 第 " + source.pdf.page + " 页";
+      download.hidden = false;
+      download.textContent = "打开 PDF 原页";
+      download.onclick = async () => {
+        try {
+          const blob = await (await request(path + "?view=pdf")).blob();
+          if (!current()) return;
+          clearSourceURL();
+          sourceImageURL = URL.createObjectURL(blob);
+          const viewer = document.createElement("iframe");
+          viewer.title = source.title;
+          viewer.width = "100%";
+          viewer.height = "480";
+          viewer.src = sourceImageURL + "#page=" + source.pdf.page;
+          preview.replaceChildren(viewer);
+        } catch (error) {
+          if (current()) position.textContent = error.message;
+        }
+      };
       try {
-        const response = await request(path + "?view=download");
-        const link = document.createElement("a");
-        const url = URL.createObjectURL(await response.blob());
-        link.href = url;
-        const disposition = response.headers.get("Content-Disposition") || "";
-        const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-        const plain = disposition.match(/filename="?([^";]+)/i);
-        link.download = encoded ? decodeURIComponent(encoded[1]) : plain?.[1] || source.title;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } catch (error) {
-        preview.textContent = error.message;
+        const image = await (await request(path + "?view=page")).blob();
+        if (!current() || sourceImageURL) return;
+        sourceImageURL = URL.createObjectURL(image);
+        const img = new Image();
+        img.className = "source-image";
+        img.alt = "PDF 引用区域";
+        img.src = sourceImageURL;
+        preview.replaceChildren(img);
+      } catch {
+        if (current() && !sourceImageURL) preview.textContent = "可打开 PDF 原页核对。";
       }
-    };
-    if (source.sheet) preview.textContent = "正在核对原表位置…";
-  }
-  const dialog = element("source");
-  dialog.dataset.citation = path;
-  dialog.showModal();
-  if (source.pdf) {
-    position.textContent = "第 " + source.pdf.page + " 页";
-    download.hidden = false;
-    download.textContent = "打开 PDF 原页";
-    try {
-      const image = await (await request(path + "?view=page")).blob();
-      if (!dialog.open || dialog.dataset.citation !== path) return;
-      if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
-      sourceImageURL = URL.createObjectURL(image);
-      const previewImage = document.createElement("img");
-      previewImage.className = "source-image";
-      previewImage.alt = "PDF 引用区域";
-      previewImage.src = sourceImageURL;
-      preview.replaceChildren(previewImage);
-    } catch { preview.textContent = "可打开 PDF 原页核对。"; }
-    download.onclick = async () => {
-      try {
-        const blob = await (await request(path + "?view=pdf")).blob();
-        if (!dialog.open || dialog.dataset.citation !== path) return;
-        if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
-        sourceImageURL = URL.createObjectURL(blob);
-        const viewer = document.createElement("iframe");
-        viewer.title = source.title;
-        viewer.width = "100%";
-        viewer.height = "480";
-        viewer.src = sourceImageURL + "#page=" + source.pdf.page;
-        preview.replaceChildren(viewer);
-      } catch (error) { preview.textContent = error.message; }
-    };
-    return;
-  }
-  if (source.word) {
-    const word = source.word;
-    const loc = word.figure_id ? "图片 " + word.figure_id :
-      word.table_id ? "表 " + word.table_id :
-      "正文块 " + source.start_line + "–" + source.end_line;
-    position.textContent = (source.section ? source.section + " · " : "") + loc;
-    const current = () => dialog.open && dialog.dataset.citation === path;
-    try {
+      return;
+    }
+    if (source.word) {
+      const word = source.word;
+      const loc = word.figure_id ? "图片 " + word.figure_id : word.table_id ? "表 " + word.table_id :
+        "正文块 " + source.start_line + "–" + source.end_line;
+      position.textContent = (source.section ? source.section + " · " : "") + loc;
       if (word.figure_id) {
         const meta = await (await request(path + "?view=figure")).json();
         if (!current()) return;
-        position.textContent += " · 锚定正文块 " + meta.figure.block;
-        if (meta.figure.caption) position.textContent += " · " + meta.figure.caption;
-        if (!meta.available) { preview.textContent = "原图暂不可预览。"; return; }
-        const blob = await (await request(path + "?view=image")).blob();
-        if (!current()) return;
-        if (sourceImageURL) URL.revokeObjectURL(sourceImageURL);
-        sourceImageURL = URL.createObjectURL(blob);
-        const image = document.createElement("img");
-        image.className = "source-image";
-        image.alt = meta.figure.caption || loc;
-        image.src = sourceImageURL;
-        preview.replaceChildren(image);
+        if (meta.figure?.caption) position.textContent += " · " + meta.figure.caption;
+        let original = null;
+        if (meta.available) {
+          original = new Image();
+          original.className = "source-image";
+          original.alt = meta.figure?.caption || loc;
+        }
+        const parsedFlow = meta.flow?.status === "parsed" && meta.flow.nodes?.length;
+        if (meta.figure?.visio_format === "vsd" && !parsedFlow) {
+          position.textContent += " · 连线结构未能确认";
+        }
+        if (parsedFlow) {
+          renderVisioFlow(preview, meta.flow, source.citation_nodes, word.nodes, original);
+          if (inline?.isConnected) {
+            inline.hidden = false;
+            renderVisioFlow(inline, meta.flow, source.citation_nodes, word.nodes);
+          }
+        } else if (original) {
+          preview.replaceChildren(original);
+        } else {
+          preview.textContent = "原图暂不可预览。";
+        }
+        if (original) {
+          try {
+            const blob = await (await request(path + "?view=image")).blob();
+            if (!current()) return;
+            sourceImageURL = URL.createObjectURL(blob);
+            original.src = sourceImageURL;
+          } catch {
+            if (current()) position.textContent += " · 原图暂不可预览";
+          }
+        }
       } else if (word.table_id) {
         const table = await (await request(path + "?view=table")).json();
-        if (!current()) return;
-        renderWordTable(preview, table, word.row_ranges || []);
+        if (current()) {
+          renderWordTable(preview, table, word.row_ranges || []);
+          renderInlineTable(inline, source.title, target => renderWordTable(target, table, word.row_ranges || []));
+        }
       }
-    } catch (error) {
-      if (current()) preview.textContent = error.message;
+      return;
     }
-    return;
-  }
-  if (!source.sheet) return;
-  try {
-    const sheet = await (await request(path + "?view=worksheet")).json();
-    if (dialog.open && dialog.dataset.citation === path) {
-      renderWorksheet(preview, sheet.records);
+    if (source.sheet) {
+      const sheet = await (await request(path + "?view=worksheet")).json();
+      if (current()) {
+        renderWorksheet(preview, sheet.records);
+        renderInlineTable(inline, source.title, target => renderWorksheet(target, sheet.records));
+      }
     }
-  } catch {
-    if (dialog.open && dialog.dataset.citation === path) {
-      position.textContent = "无法核对工作表「" + source.sheet + "」的原表位置。";
-      preview.replaceChildren();
-    }
+  } catch (error) {
+    if (current()) position.textContent = error.message;
   }
 }
 
 function renderWordTable(target, data, ranges) {
   const table = document.createElement("table");
+  table.className = "reference-table";
   const body = table.createTBody();
   for (const [index, cells] of data.cells.entries()) {
     const row = body.insertRow();
@@ -319,6 +445,7 @@ function renderWorksheet(target, records) {
   }
   const ordered = Array.from(columns.entries()).sort((a, b) => a[0] - b[0]);
   const table = document.createElement("table");
+  table.className = "reference-table";
   const header = table.createTHead().insertRow();
   for (const name of ["Excel 行号", ...ordered.map(([, name]) => name)]) {
     const cell = document.createElement("th");
@@ -329,6 +456,7 @@ function renderWorksheet(target, records) {
   const body = table.createTBody();
   for (const record of records) {
     const row = body.insertRow();
+    row.className = "source-highlight";
     const values = new Map(record.fields.map((field) => [field.column, field.value]));
     row.insertCell().textContent = record.row;
     for (const [column] of ordered) row.insertCell().textContent = values.get(column) ?? "";
@@ -336,33 +464,66 @@ function renderWorksheet(target, records) {
   target.replaceChildren(table);
 }
 
-function showAnswer(text, citations) {
-  const target = element("answer");
+function renderAnswer(target, text, citations, inline) {
   const byHandle = new Map(citations.map((item, index) => [item.handle, [item, index + 1]]));
   target.replaceChildren();
-  const marker = /<ref id="(chunk:\/\/[0-9]+)"\/>/g;
   let after = 0;
-  for (const match of text.matchAll(marker)) {
+  for (const match of text.matchAll(/<ref id="(chunk:\/\/[0-9]+)"\/>/g)) {
     target.append(text.slice(after, match.index));
     const entry = byHandle.get(match[1]);
     if (entry) {
       const [reference, index] = entry;
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = "[" + index + "]";
+      button.className = "citation-button";
+      button.dataset.citationId = reference.id;
+      button.textContent = String(index);
       button.title = reference.title;
-      button.addEventListener("click", async () => {
-        try {
-          await showSource(reference);
-        } catch (error) {
-          element("status").textContent = error.message;
-        }
-      });
+      button.setAttribute("aria-label", "引用 " + index + "，" + (reference.title || "打开原文"));
+      button.addEventListener("click", () => showSource(reference, citations, inline));
       target.append(button);
     }
     after = match.index + match[0].length;
   }
   target.append(text.slice(after));
+}
+
+function showAnswer(text, citations) {
+  const inline = element("inline-source");
+  renderAnswer(element("answer"), text, citations, inline);
+  const sources = element("answer-sources");
+  sources.hidden = !citations.length;
+  sources.replaceChildren();
+  citations.forEach((reference, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = (index + 1) + " · " + (reference.title || "原文出处");
+    button.addEventListener("click", () => showSource(reference, citations, inline));
+    sources.append(button);
+  });
+}
+
+function archiveTurn() {
+  if (!lastAnswer) return;
+  const oldTurn = document.createElement("section");
+  oldTurn.className = "turn";
+  const question = document.createElement("div");
+  question.className = "user-row";
+  const text = document.createElement("p");
+  text.textContent = element("asked").textContent;
+  question.append(text);
+  const reply = document.createElement("article");
+  reply.className = "reply";
+  const header = element("response").querySelector(".reply-header").cloneNode(true);
+  const answer = document.createElement("div");
+  answer.className = "answer";
+  const inline = document.createElement("div");
+  inline.className = "inline-source";
+  inline.hidden = true;
+  renderAnswer(answer, lastAnswer, lastCitations, inline);
+  reply.append(header, answer, inline);
+  oldTurn.append(question, reply);
+  element("prior-turns").append(oldTurn);
 }
 
 async function stream(state) {
@@ -397,7 +558,7 @@ async function stream(state) {
       if (["completed", "stopped", "failed"].includes(current.status)) {
         update(state, "complete", current);
       } else {
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await delay(browserSettings.streamPoll);
       }
     }
   }
@@ -418,7 +579,11 @@ function update(state, kind, data) {
     element("status").textContent = "正在核对资料…";
   } else if (["complete", "stopped", "error"].includes(kind)) {
     state.done = true;
-    showAnswer(data.answer || "", data.citations || []);
+    lastAnswer = data.answer || "";
+    lastCitations = data.citations || [];
+    showAnswer(lastAnswer, lastCitations);
+    element("copy-answer").hidden = !lastAnswer;
+    element("show-sources").hidden = !lastCitations.length;
     element("status").textContent = {
       completed: "回答已保存", stopped: "已停止", failed: "回答中断，可重新提问"
     }[data.status] || "";
@@ -428,6 +593,8 @@ function update(state, kind, data) {
 function controls(busy) {
   element("send").disabled = busy;
   element("stop").disabled = !busy || !active;
+  element("stop").hidden = !busy || !active;
+  element("send").hidden = busy && !!active;
   element("new").disabled = busy;
 }
 
@@ -451,6 +618,8 @@ element("chat").addEventListener("submit", async (event) => {
     const run = await response.json();
     const resume = { id: run.run_id, question };
     sessionStorage.setItem("sk-run", JSON.stringify(resume));
+    archiveTurn();
+    element("question").value = "";
     await attach(resume);
   } catch (error) {
     element("status").textContent = error.message;
@@ -463,18 +632,29 @@ async function attach(run) {
   const state = { id: run.id, cursor: 0, done: false, text: "" };
   active = state;
   controls(true);
+  lastAnswer = "";
+  lastCitations = [];
+  element("copy-answer").hidden = true;
+  element("show-sources").hidden = true;
+  element("welcome").hidden = true;
+  element("conversation-title").textContent = run.question;
+  element("inline-source").hidden = true;
+  element("inline-source").classList.remove("table-preview");
+  element("inline-source").replaceChildren();
+  if (sourcePanel.open) sourcePanel.close();
   element("response").hidden = false;
   element("asked").textContent = run.question;
   element("steps").replaceChildren();
   showAnswer("", []);
+  requestAnimationFrame(() => element("response").scrollIntoView({block:"end"}));
   try {
     for (let attempt = 0; !state.done; attempt++) {
       try {
         await stream(state);
       } catch (error) {
-        if (active !== state || attempt >= 3) throw error;
+        if (active !== state || attempt >= browserSettings.reconnectTries) throw error;
         element("status").textContent = "连接中断，正在恢复…";
-        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+        await delay(browserSettings.reconnectDelay * (attempt + 1));
       }
     }
   } finally {
@@ -494,13 +674,34 @@ element("new").addEventListener("click", () => {
   sessionStorage.removeItem("sk-run");
   element("question").value = "";
   element("response").hidden = true;
+  element("prior-turns").replaceChildren();
+  element("welcome").hidden = false;
+  element("conversation-title").textContent = "知识问答";
+  element("copy-answer").hidden = true;
+  element("show-sources").hidden = true;
+  lastAnswer = "";
+  lastCitations = [];
+  if (sourcePanel.open) sourcePanel.close();
   element("status").textContent = "";
+  element("question").focus();
 });
-element("dismiss").addEventListener("click", () => element("source").close());
-libraries();
-try {
-  const run = JSON.parse(sessionStorage.getItem("sk-run"));
-  if (run?.id) attach(run).catch((error) => { element("status").textContent = error.message; });
-} catch {
-  sessionStorage.removeItem("sk-run");
-}
+element("dismiss").addEventListener("click", () => sourcePanel.close());
+element("copy-answer").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(lastAnswer.replace(/<ref id="chunk:\/\/\d+"\/>/g, ""));
+    element("status").textContent = "已复制回答";
+  } catch {
+    element("status").textContent = "无法访问剪贴板，请选中文本后复制。";
+  }
+});
+element("show-sources").addEventListener("click", () => {
+  if (lastCitations.length) showSource(lastCitations[0], lastCitations);
+});
+libraries().then(() => {
+  try {
+    const run = JSON.parse(sessionStorage.getItem("sk-run"));
+    if (run?.id) attach(run).catch(error => { element("status").textContent = error.message; });
+  } catch {
+    sessionStorage.removeItem("sk-run");
+  }
+});

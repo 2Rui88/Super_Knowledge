@@ -1,5 +1,8 @@
+import base64
 import io
+import json
 import re
+import time
 import zipfile
 
 from docx import Document
@@ -7,6 +10,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
 from .. import protocols
+from . import legacy_visio
 from . import word_table as T
 
 MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
@@ -656,6 +660,59 @@ def build_units(doc, budget=800, doc_title=''):
             fig['caption'], fig['caption_block'] = caption['text'], caption['block']
             used_captions.add(caption['block'])
     return out
+
+
+def enrich_legacy_visio(doc, result, timeout, max_bytes):
+    candidates = [figure for figure in result['figures'] if figure['kind'] in ('ole', 'visio')
+                  and figure['part'] and not figure['part'].lower().endswith('.vsdx')]
+    if not candidates or not timeout:
+        return
+    parts = {str(part.partname).lstrip('/'): part for part in doc.part.package.parts}
+    deadline = time.monotonic() + timeout
+    # Parse each distinct OLE part before spending time on previews.
+    input_remaining = max_bytes
+    graph_remaining = min(max_bytes, 8 << 20)
+    appendix_titles = {unit['block']: unit for unit in result['units'] if unit['type'] == 'text'
+                       and re.fullmatch(r'附录\s*[A-ZＡ-Ｚ]\s*[^\n]{0,100}流程图', unit['text'])}
+    flows = {}
+    for figure in candidates:
+        name = figure['part']
+        if name not in parts:
+            continue
+        if name not in flows:
+            if time.monotonic() >= deadline:
+                break
+            payload = parts[name].blob
+            if len(payload) > input_remaining:
+                continue
+            input_remaining -= len(payload)
+            drawing = legacy_visio.drawing_stream(payload, max_bytes)
+            flows[name] = legacy_visio.parse(drawing, deadline) if drawing else None
+        if flows[name] is not None:
+            flow = flows[name]
+            size = len(json.dumps(flow, ensure_ascii=False).encode())
+            if size <= graph_remaining:
+                graph_remaining -= size
+            else:
+                flow = {'status': 'unavailable', 'reason': 'legacy Visio document graph exceeds limit'}
+            figure.update(kind='visio', visio_format='vsd', legacy_flow=flow)
+            title = appendix_titles.get(figure['block'] - 1)
+            if not figure['caption'] and title and title['section_path'] == figure['section_path']:
+                figure.update(caption=title['text'], caption_block=title['block'])
+
+    preview_remaining = min(max_bytes, 8 << 20)
+    for figure in candidates:
+        name = figure['preview']
+        if figure.get('visio_format') != 'vsd' or name not in parts or not preview_remaining:
+            continue
+        if time.monotonic() >= deadline:
+            break
+        payload = parts[name].blob
+        if len(payload) <= max_bytes:
+            png = legacy_visio.preview_png(payload, deadline, min(preview_remaining, 2 << 20))
+            if png:
+                preview_remaining -= len(png)
+                figure['preview_png'] = base64.b64encode(png).decode('ascii')
 
 
 def check_package(payload):

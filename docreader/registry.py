@@ -35,7 +35,7 @@ class Engine:
 
 
 PDF = Engine("pdf", ".pdf", protocols.PDF_PAGES, ("pymupdf",))
-WORD = Engine("word", ".docx", protocols.WORD_UNITS, ("docx", "defusedxml"))
+WORD = Engine("word", ".docx", protocols.WORD_UNITS, ("docx", "defusedxml", "olefile"))
 XLSX = Engine("xlsx", ".xlsx", protocols.EXCEL_RECORDS, ("openpyxl",))
 XLS = Engine("xls", ".xls", protocols.EXCEL_RECORDS, ("xlrd",))
 ENGINES = (PDF, WORD, XLSX, XLS)

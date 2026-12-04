@@ -33,11 +33,13 @@ type flowLine struct {
 	text   string
 	nodeID string
 	node   string
+	refs   []FlowNodeRef
 }
 
 type flowEdgeInfo struct {
 	target, name, condition string
 	isDefault               bool
+	legacy                  bool
 }
 
 // flowText collapses Visio text, which may carry line breaks, into one line.
@@ -134,6 +136,14 @@ func renderWordFlow(flow *WordFlow) (text string, spans []FlowNodeSpan, ok bool)
 		if line.nodeID != "" {
 			spans = append(spans, FlowNodeSpan{ID: line.nodeID, Name: line.node, Start: position, End: position + length})
 		}
+		for _, ref := range line.refs {
+			quoted := "「" + ref.Name + "」"
+			if offset := strings.Index(line.text, quoted); offset >= 0 {
+				start := position + utf8.RuneCountInString(line.text[:offset])
+				spans = append(spans, FlowNodeSpan{ID: ref.ID, Name: ref.Name, Start: start,
+					End: start + utf8.RuneCountInString(quoted)})
+			}
+		}
 		position += length
 	}
 	return body.String(), spans, true
@@ -205,7 +215,8 @@ func renderFlowPage(flow *WordFlow, page string, indexes []int) []flowLine {
 		}
 		seenEdge[[2]string{edge.Source, edge.Target}] = true
 		out[edge.Source] = append(out[edge.Source], flowEdgeInfo{target: edge.Target, name: target,
-			condition: strings.ReplaceAll(flowText(edge.Condition), "\"", "'"), isDefault: edge.IsDefault != nil && *edge.IsDefault})
+			condition: strings.ReplaceAll(flowText(edge.Condition), "\"", "'"),
+			isDefault: edge.IsDefault != nil && *edge.IsDefault, legacy: edge.Direction == "vsd_formula"})
 		pending[edge.Target]++
 		predNames[edge.Target] = append(predNames[edge.Target], names[edge.Source])
 	}
@@ -295,7 +306,13 @@ func renderFlowPage(flow *WordFlow, page string, indexes []int) []flowLine {
 		node := &flow.Nodes[position[id]]
 		line := flowNodeLine(*node, predNames[id], out[id])
 		node.Description = line
-		lines = append(lines, flowLine{text: line, nodeID: id, node: names[id]})
+		entry := flowLine{text: line, nodeID: id, node: names[id]}
+		for _, next := range out[id] {
+			if next.legacy {
+				entry.refs = append(entry.refs, FlowNodeRef{ID: next.target, Name: next.name})
+			}
+		}
+		lines = append(lines, entry)
 	}
 	return lines
 }

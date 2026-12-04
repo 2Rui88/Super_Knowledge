@@ -34,19 +34,22 @@ type WordFile struct {
 }
 
 type WordFigure struct {
-	ID           int      `json:"index"`
-	Block        int      `json:"block"`
-	Section      []string `json:"section_path"`
-	Kind         string   `json:"kind"`
-	Program      string   `json:"prog_id,omitempty"`
-	Part         string   `json:"part,omitempty"`
-	Preview      string   `json:"preview,omitempty"`
-	Caption      string   `json:"caption,omitempty"`
-	CaptionBlock int      `json:"caption_block,omitempty"`
-	Table        int      `json:"table_id,omitempty"`
-	Row          int      `json:"row_start,omitempty"`
-	Status       string   `json:"status,omitempty"`
-	Position     int      `json:"position,omitempty"`
+	ID           int       `json:"index"`
+	Block        int       `json:"block"`
+	Section      []string  `json:"section_path"`
+	Kind         string    `json:"kind"`
+	Program      string    `json:"prog_id,omitempty"`
+	Part         string    `json:"part,omitempty"`
+	Preview      string    `json:"preview,omitempty"`
+	Caption      string    `json:"caption,omitempty"`
+	CaptionBlock int       `json:"caption_block,omitempty"`
+	Table        int       `json:"table_id,omitempty"`
+	Row          int       `json:"row_start,omitempty"`
+	Status       string    `json:"status,omitempty"`
+	Position     int       `json:"position,omitempty"`
+	VisioFormat  string    `json:"visio_format,omitempty"`
+	LegacyFlow   *WordFlow `json:"legacy_flow,omitempty"`
+	PreviewPNG   []byte    `json:"preview_png,omitempty"`
 }
 
 type WordUnit struct {
@@ -226,7 +229,14 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 			return doc, ParsedWord{}, err
 		}
 		if figure.Kind == "visio" {
-			flow := extractWordFlow(pkg, *figure)
+			var flow WordFlow
+			if figure.LegacyFlow != nil {
+				flow = *figure.LegacyFlow
+				flow.Figure, flow.Part = figure.ID, figure.Part
+				figure.LegacyFlow = nil
+			} else {
+				flow = extractWordFlow(pkg, *figure)
+			}
 			text, spans, rendered := renderWordFlow(&flow)
 			if rendered {
 				figure.Status = "structured"
@@ -243,6 +253,19 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 			file.Flows = append(file.Flows, flow)
 			if rendered {
 				captions[figure.CaptionBlock] = *figure
+				continue
+			}
+			if figure.VisioFormat == "vsd" {
+				captions[figure.CaptionBlock] = *figure
+				note := "旧版 Visio 流程图。连线关系未能确认。"
+				if _, _, err := wordFigureImage(pkg, *figure); err == nil {
+					figure.Status = "preview"
+					note += "可打开引用查看原图。"
+				}
+				imageUnits = append(imageUnits, WordUnit{Type: "image",
+					Text:  note,
+					Block: figure.Block, Section: figure.Section, Figure: figure.ID, Table: figure.Table,
+					RowStart: figure.Row, RowEnd: figure.Row, Position: figure.Position, Caption: figure.Caption})
 				continue
 			}
 			// Without readable structure the preview takes the same vision fallback as plain images.
@@ -302,7 +325,8 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 			figure, bound := captions[unit.Block]
 			if unit.Role == "figure_caption" && bound {
 				// A figure that reached the index carries its caption in the section of every chunk.
-				if figure.Status == "described" || figure.Status == "structured" || figure.Status == "fallback" {
+				if figure.Status == "described" || figure.Status == "structured" || figure.Status == "fallback" ||
+					figure.VisioFormat == "vsd" && figure.Kind == "visio" {
 					continue
 				}
 				unit.Type, unit.Figure = "image", figure.ID
@@ -319,7 +343,14 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 				Position: figure.Position, Table: figure.Table, RowStart: figure.Row})
 		}
 		if figure.Kind == "visio" && figure.Status != "structured" {
-			file.Warnings = append(file.Warnings, fmt.Sprintf("流程图 %d：%s", figure.ID, visioWarning(figure.Status)))
+			warning := visioWarning(figure.Status)
+			if figure.VisioFormat == "vsd" {
+				warning = "旧版 Visio 连线结构不可用"
+				if figure.Status == "preview" {
+					warning += "，可查看原图"
+				}
+			}
+			file.Warnings = append(file.Warnings, fmt.Sprintf("流程图 %d：%s", figure.ID, warning))
 		}
 	}
 	return doc, parsed, nil
@@ -349,6 +380,17 @@ func readWordImage(pkg *zip.Reader, part string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	return decodeWordImage(data)
+}
+
+func wordFigureImage(pkg *zip.Reader, figure WordFigure) ([]byte, string, error) {
+	if len(figure.PreviewPNG) > 0 {
+		return decodeWordImage(figure.PreviewPNG)
+	}
+	return readWordImage(pkg, figure.Preview)
+}
+
+func decodeWordImage(data []byte) ([]byte, string, error) {
 	media := http.DetectContentType(data)
 	switch media {
 	case "image/png", "image/jpeg", "image/gif":
@@ -412,7 +454,8 @@ func (s Service) WordPicture(ctx context.Context, scope Scope, chunk Chunk) (Wor
 		if err != nil {
 			return figure, nil, "", ErrInvalidWord
 		}
-		data, media, err := readWordImage(pkg, figure.Preview)
+		data, media, err := wordFigureImage(pkg, figure)
+		figure.PreviewPNG = nil
 		return figure, data, media, err
 	}
 	return WordFigure{}, nil, "", ErrForbidden
@@ -466,7 +509,8 @@ func (s Service) WordFigureView(ctx context.Context, scope Scope, chunk Chunk) (
 		if err != nil {
 			return figure, nil, false, ErrInvalidWord
 		}
-		_, _, imageErr := readWordImage(pkg, figure.Preview)
+		_, _, imageErr := wordFigureImage(pkg, figure)
+		figure.PreviewPNG = nil
 		for i := range file.Flows {
 			if file.Flows[i].Figure == figure.ID {
 				return figure, &file.Flows[i], imageErr == nil, nil

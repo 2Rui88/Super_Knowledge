@@ -235,6 +235,9 @@ func wordFlowSignature(file *WordFile) string {
 		}
 	}
 	for _, figure := range file.Figures {
+		if figure.VisioFormat == "vsd" {
+			parts = append(parts, fmt.Sprint(figure.ID)+":vsd:"+figure.Status+":"+fingerprint(string(figure.PreviewPNG)))
+		}
 		if figure.Kind == "visio" && figure.Status == "fallback" {
 			parts = append(parts, fmt.Sprint(figure.ID)+":fallback")
 		}

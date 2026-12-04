@@ -184,7 +184,7 @@ func (app *Application) Serve(ctx context.Context, role string) error {
 		api := httpapp.App{PDF: app.ingestion.Store, PDFPreview: app.reader.PreviewPDF, Ingestion: app.ingestion,
 			Store: app.runs, Knowledge: app.knowledge, Runs: app.chatWorker, Queue: app.queue, Principal: app.chatWorker.Principal,
 			Libraries: s.Identity.AllowedLibraries, Token: s.HTTP.Token, AdminToken: s.HTTP.AdminToken, ModelName: app.modelName, Log: app.log,
-			Ping: app.runs.Pool.Ping, StreamPoll: s.HTTP.StreamPoll, StreamHeartbeat: s.HTTP.StreamHeartbeat}
+			Ping: app.runs.Pool.Ping, StreamPoll: s.HTTP.StreamPoll, StreamHeartbeat: s.HTTP.StreamHeartbeat, Browser: s.HTTP.Browser}
 		handler = api.Handler()
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: s.HTTP.ReadHeaderTimeout, IdleTimeout: s.HTTP.IdleTimeout}

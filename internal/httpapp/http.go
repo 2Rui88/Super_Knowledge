@@ -42,6 +42,15 @@ type RunJobs interface {
 	Retry(context.Context, jobs.Job) (jobs.Job, error)
 }
 
+type BrowserSettings struct {
+	IngestionPoll   time.Duration `yaml:"ingestion_poll"`
+	StreamPoll      time.Duration `yaml:"stream_poll"`
+	ReconnectDelay  time.Duration `yaml:"reconnect_delay"`
+	ReconnectTries  int           `yaml:"reconnect_retries"`
+	PDFURLLifetime  time.Duration `yaml:"pdf_url_lifetime"`
+	DownloadURLLife time.Duration `yaml:"download_url_lifetime"`
+}
+
 type App struct {
 	PDF             kb.PDFStore
 	PDFPreview      func(context.Context, []byte, kb.PDFLocation) ([]byte, error)
@@ -59,6 +68,7 @@ type App struct {
 	Ping            func(context.Context) error
 	StreamPoll      time.Duration
 	StreamHeartbeat time.Duration
+	Browser         BrowserSettings
 }
 
 //go:embed app.js
@@ -67,10 +77,23 @@ var script []byte
 //go:embed styles.css
 var styles []byte
 
+//go:embed flow.js
+var flowScript []byte
+
 func (a App) Handler() http.Handler {
 	mux := http.NewServeMux()
+	ui, _ := json.Marshal(map[string]int64{
+		"ingestionPoll":       a.Browser.IngestionPoll.Milliseconds(),
+		"streamPoll":          a.Browser.StreamPoll.Milliseconds(),
+		"reconnectDelay":      a.Browser.ReconnectDelay.Milliseconds(),
+		"reconnectTries":      int64(a.Browser.ReconnectTries),
+		"pdfURLLifetime":      a.Browser.PDFURLLifetime.Milliseconds(),
+		"downloadURLLifetime": a.Browser.DownloadURLLife.Milliseconds(),
+	})
+	clientScript := append([]byte("const browserSettings = "+string(ui)+";\n"), script...)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/html;charset=utf-8", html) })
-	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", script) })
+	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", clientScript) })
+	mux.HandleFunc("GET /flow.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", flowScript) })
 	mux.HandleFunc("GET /styles.css", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/css;charset=utf-8", styles) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.Ping(r.Context()); err != nil {
@@ -101,7 +124,7 @@ func (a App) Handler() http.Handler {
 func serve(w http.ResponseWriter, contentType string, data []byte) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 	_, _ = w.Write(data)
 }
 

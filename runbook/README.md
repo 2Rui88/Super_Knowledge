@@ -56,7 +56,11 @@ go run ./cmd/super-knowledge serve
 
 表格结论的引用可打开原表并高亮原行，图片引用可打开对应的嵌入图片。启用普通图片描述时，配置 `SK_VISION_BASE_URL`、`SK_VISION_MODEL` 和 `SK_VISION_API_KEY`，使用支持图片输入的 OpenAI 兼容模型，每张图片的描述时限由 `knowledge.word_image_timeout` 控制，默认 30 秒。视觉模型未配置时仍可导入正文和表格。
 
-内嵌 Visio 图从可读的 `.vsdx` 源部件解析，节点、边和泳道转写成逐行文本并入索引，可以按步骤名、条件文字和泳道名检索，不需要任何模型。个别连接线或分支的问题不影响整张图，记在导入报告 `word.flows` 各流程的 `warnings` 里。解析失败的图改用视觉模型描述预览图，未配置视觉模型时只保留图题，两种情况都在导入报告的 `word.warnings` 中说明。升级前导入的含 Visio 图的文档不会自动补上这些文本，重新上传同一文件会发布新版本。`GET /api/citations/{id}?view=figure` 返回整张图的结构，`GET /api/citations/{id}` 的 `citation_nodes` 列出回答引用时指明的节点，两项供引用回看使用。接入流程图存储时，应用可实现 `kb.FlowSink`。
+内嵌 Visio 支持 `.vsdx` 源部件和含 `VisioDocument` 流的旧版 v11 `.vsd` 对象。系统从旧版 Visio 的 ShapeSheet 公式提取有明确端点的连接及其分支文字，保留图内页号和形状 ID。支持的节点和关系都会入索引，前端点击引用后高亮对应节点。旧版图未确认的连接会被省略，详见导入报告 `word.flows[].warnings`。完全无法确认连线的旧版图会保留图的引用，原图可用时提供预览。`.vsdx` 的视觉描述沿用现有配置。接入流程图存储时，应用可实现 `kb.FlowSink`。
+
+Compose 的 docreader 镜像包含 EMF/WMF 预览转 PNG 的工具。宿主机使用子进程方式时，可在 PATH 中提供 `emf2svg-conv`、`rsvg-convert` 和 `wmf2gd` 以启用旧版图的原图预览。配置 `DOCREADER_LEGACY_VISIO_TIMEOUT` 控制单份文档的旧版 Visio 解析和预览总时限，默认 15 秒，设为 0 可停用。使用 `DOCREADER_LEGACY_VISIO_MB` 调整每份文档旧版 Visio 嵌入对象的累计读取预算，默认 8 MiB。
+
+升级部署可执行 `docker compose build api docreader` 和 `docker compose up -d --no-build --wait docreader api worker`，沿用原来的数据卷。用原文档 ID 重新上传旧文件会重跑解析，并在提取结果变化后发布新版本。`GET /api/citations/{id}?view=figure` 返回该图的结构，`GET /api/citations/{id}` 的 `citation_nodes` 列出回答引用时指明的节点。
 
 Word 的字符预算可通过 `knowledge.word_chunk_runes`、`knowledge.word_overlap_runes` 和 `knowledge.word_index_runes` 调整。最后一项包含标题和章节前缀，部署时应按实际嵌入模型的输入限制调整。
 

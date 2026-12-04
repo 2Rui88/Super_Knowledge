@@ -118,7 +118,16 @@ class DocReader:
 
     def parse_word(self, content, budget):
         self._check_docx(content)
-        return _attempt(lambda: self._word().build_units(self._word().open_docx(content), _positive_int(budget, "budget")))
+
+        def parse():
+            word = self._word()
+            doc = word.open_docx(content)
+            result = word.build_units(doc, _positive_int(budget, "budget"))
+            word.enrich_legacy_visio(doc, result, self.settings.legacy_visio_timeout,
+                                     self.settings.legacy_visio_bytes)
+            return result
+
+        return _attempt(parse)
 
     def word_table(self, content, table_id):
         self._check_docx(content)

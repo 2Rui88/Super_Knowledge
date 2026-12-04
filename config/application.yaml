@@ -11,6 +11,13 @@ http:
   shutdown_timeout: 5s
   stream_poll: 180ms
   stream_heartbeat: 10s
+  browser:
+    ingestion_poll: 1500ms
+    stream_poll: 400ms
+    reconnect_delay: 500ms
+    reconnect_retries: 3
+    pdf_url_lifetime: 1m
+    download_url_lifetime: 1s
 
 database:
   url: postgres://postgres:super-knowledge-local@127.0.0.1:5447/super_knowledge?sslmode=disable&pool_max_conns=20
