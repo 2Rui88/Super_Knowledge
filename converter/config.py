@@ -43,8 +43,7 @@ class Settings:
         self.workers = _int(env, WORKERS, 2, 1)
         self.queue = _int(env, QUEUE, 16, 0)
         self.queue_wait = _float(env, QUEUE_WAIT, 5.0)
-        # Not measured yet (design section 7.4): the old limits were 75s for soffice and 105s for
-        # the whole Word import. Five minutes leaves room for a large document on a slow disk.
+        # Keep headroom for documents larger than the measured smoke-test fixtures.
         self.timeout = _float(env, TIMEOUT, 300.0)
         self.kill_grace = _float(env, KILL_GRACE, 5.0)
         self.soffice = env.get(SOFFICE, "").strip()

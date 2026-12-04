@@ -29,11 +29,12 @@ func (s Knowledge) EnsureLibrary(ctx context.Context, tenant string, library kb.
 }
 
 func (s Knowledge) Publish(ctx context.Context, tenant string, document kb.Document, version, model string, chunks []kb.Chunk, entries []kb.IndexEntry) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		return s.PublishTx(ctx, tx, tenant, document, version, model, chunks, entries)
+	})
+}
+
+func (s Knowledge) PublishTx(ctx context.Context, tx pgx.Tx, tenant string, document kb.Document, version, model string, chunks []kb.Chunk, entries []kb.IndexEntry) error {
 	// The document upsert serializes concurrent publications of the same document.
 	if _, err := tx.Exec(ctx, `INSERT INTO kb_documents (tenant_id,library_id,id,current_version,tags)
 		VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,library_id,id) DO UPDATE
@@ -64,7 +65,7 @@ func (s Knowledge) Publish(ctx context.Context, tenant string, document kb.Docum
 			if err != nil {
 				return err
 			}
-			return tx.Commit(ctx)
+			return nil
 		}
 	}
 	if book := document.Workbook; book != nil {
@@ -94,5 +95,5 @@ func (s Knowledge) Publish(ctx context.Context, tenant string, document kb.Docum
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("publish chunks and index rows: %w", err)
 	}
-	return tx.Commit(ctx)
+	return nil
 }

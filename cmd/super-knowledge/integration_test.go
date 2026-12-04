@@ -27,6 +27,8 @@ import (
 	"superknowledge/internal/db"
 	"superknowledge/internal/demo"
 	"superknowledge/internal/httpapp"
+	"superknowledge/internal/ingestion"
+	"superknowledge/internal/jobs"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/memory"
 	"superknowledge/internal/model"
@@ -35,6 +37,7 @@ import (
 	"superknowledge/internal/run"
 	"superknowledge/internal/worker"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -46,6 +49,8 @@ type testEnv struct {
 	redis     *redis.Client
 	principal run.Key
 	settings  config.Settings
+	pdfReader kb.PDFReader
+	pdfVision kb.PDFVision
 }
 
 func integrationEnv(t *testing.T) testEnv {
@@ -91,6 +96,9 @@ func integrationEnv(t *testing.T) testEnv {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		for _, query := range []string{
+			"DELETE FROM sk_dead_letters WHERE job_id IN (SELECT id FROM sk_jobs WHERE tenant=$1)",
+			"DELETE FROM kb_uploads WHERE tenant=$1",
+			"DELETE FROM sk_jobs WHERE tenant=$1",
 			"DELETE FROM sk_citations WHERE tenant=$1",
 			"DELETE FROM sk_history WHERE tenant=$1",
 			"DELETE FROM sk_events WHERE run_id IN (SELECT id FROM sk_runs WHERE tenant=$1)",
@@ -242,24 +250,63 @@ func (e testEnv) appWithModel(t *testing.T, work bool, chat model.Chat) *httptes
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	libs := []string{"finance", "product", "operations"}
-	workers := &worker.Worker{Principal: e.principal, Libraries: libs, Log: logger, Runs: e.sql, Settings: e.settings.Worker,
+	settings := e.settings.Queues
+	settings.DeliveryInterval = 100 * time.Millisecond
+	settings.ReconcileInterval = 500 * time.Millisecond
+	for name, pool := range settings.Pools {
+		queues := make(map[string]int)
+		for queue, weight := range pool.Queues {
+			queues[e.principal.Tenant+"-"+queue] = weight
+		}
+		pool.Queues = queues
+		settings.Pools[name] = pool
+	}
+	for kind, task := range settings.Tasks {
+		task.Queue = e.principal.Tenant + "-" + task.Queue
+		settings.Tasks[kind] = task
+	}
+	queue := e.queue(t, settings, logger)
+	workers := worker.Worker{Queue: queue, Principal: e.principal, Libraries: libs, Log: logger, Runs: e.sql,
 		Executor:       agent.Engine{Chat: chat, Knowledge: e.knowledge, History: e.memory, Recorder: e.sql, Settings: e.settings.Agent},
 		CacheCommitted: e.memory.CacheCommitted, SummaryThreshold: e.settings.Memory.SummaryThreshold,
 		RefreshSummary: func(ctx context.Context, k run.Key) (bool, error) {
 			return e.memory.Refresh(ctx, k, chat, agent.SummaryPrompt)
-		},
-	}
+		}}
+	workers.Register()
+	store := postgres.Knowledge{Pool: e.sql.Pool}
+	imports := ingestion.Service{Queue: queue, Knowledge: e.knowledge, Store: store, PDF: kb.PDFPipeline{
+		Reader: e.pdfReader, Vision: e.pdfVision, Embedder: e.knowledge.Embedder,
+	}}
+	imports.Register()
 	if work {
-		ctx, cancel := context.WithCancel(e.ctx)
-		done := make(chan struct{})
-		go func() { defer close(done); workers.Work(ctx) }()
-		t.Cleanup(func() { cancel(); <-done })
+		stop, err := queue.Start(e.ctx, e.pdfVision != nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
 	}
-	app := httpapp.App{Store: e.sql, Knowledge: e.knowledge, Worker: workers, Principal: e.principal,
+	app := httpapp.App{Store: e.sql, Knowledge: e.knowledge, Runs: workers, Queue: queue, Ingestion: imports, PDF: store, Principal: e.principal,
 		Libraries: libs, Token: "integration-test-token", ModelName: "demo", Log: logger, Ping: e.sql.Pool.Ping, StreamPoll: e.settings.HTTP.StreamPoll, StreamHeartbeat: e.settings.HTTP.StreamHeartbeat}
 	server := httptest.NewServer(app.Handler())
 	t.Cleanup(server.Close)
 	return server
+}
+
+func (e testEnv) queue(t *testing.T, settings jobs.Settings, logger *slog.Logger) *jobs.Scheduler {
+	t.Helper()
+	url := os.Getenv("SK_TEST_QUEUE_REDIS_URL")
+	if url == "" {
+		url = os.Getenv("SK_TEST_REDIS_URL")
+	}
+	if url == "" {
+		t.Skip("set SK_TEST_REDIS_URL to run queue-backed integration tests")
+	}
+	queue, err := jobs.New(e.sql.Pool, url, settings, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(queue.Close)
+	return queue
 }
 
 func send(t *testing.T, ctx context.Context, method, path string, body any, headers map[string]string, authorized bool) (int, io.ReadCloser) {
@@ -453,14 +500,18 @@ func TestShortMemoryWindowAndSummary(t *testing.T) {
 		_ = e.redis.Del(context.Background(), prefix+":messages", prefix+":revision", prefix+":summary").Err()
 	})
 	for i := 0; i < 10; i++ {
-		queued, _, err := e.sql.Start(e.ctx, key, fmt.Sprintf("m-%d", i), "记录上海出差", scope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		records, err := e.sql.Finish(e.ctx, queued, run.Outcome{Status: "completed", History: []model.Message{
-			{Role: "user", Content: fmt.Sprintf("上海出差条件 %d %s", i, strings.Repeat("信息", 20))},
-			{Role: "assistant", Content: strings.Repeat("需要核对适用范围。", 16)},
-		}})
+		var records []run.Record
+		err := pgx.BeginFunc(e.ctx, e.sql.Pool, func(tx pgx.Tx) error {
+			queued, _, err := e.sql.StartTx(e.ctx, tx, key, fmt.Sprintf("m-%d", i), "记录上海出差", scope)
+			if err != nil {
+				return err
+			}
+			records, err = e.sql.FinishTx(e.ctx, tx, queued, run.Outcome{Status: "completed", History: []model.Message{
+				{Role: "user", Content: fmt.Sprintf("上海出差条件 %d %s", i, strings.Repeat("信息", 20))},
+				{Role: "assistant", Content: strings.Repeat("需要核对适用范围。", 16)},
+			}})
+			return err
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -513,6 +564,40 @@ func TestStopQueuedRunAndReplay(t *testing.T) {
 	stream := events(t, e, app.URL, r.ID, 0)
 	if len(stream) != 1 || stream[0].Kind != "stopped" {
 		t.Fatalf("stop event: %+v", stream)
+	}
+}
+
+func TestCompletedRunQueuesSummary(t *testing.T) {
+	e := integrationEnv(t)
+	e.settings.Memory.SummaryThreshold = 2
+	e.memory.Settings.SummaryThreshold = 2
+	e.seed(t)
+	api := e.app(t, true)
+	r, status := start(t, e, api.URL, "queued-summary", "first", "上海出差报销上限是多少？")
+	if status != http.StatusAccepted {
+		t.Fatalf("run HTTP %d", status)
+	}
+	key := e.principal
+	key.Session = "queued-summary"
+	for {
+		summary, err := e.sql.Summary(e.ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summary.Through >= 2 {
+			var staged bool
+			err := e.sql.Pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM sk_jobs
+				WHERE tenant=$1 AND kind='summary.refresh' AND payload->>'Session'=$2)`, key.Tenant, key.Session).Scan(&staged)
+			if err != nil || !staged {
+				t.Fatalf("summary was not staged: %t, %v", staged, err)
+			}
+			return
+		}
+		select {
+		case <-e.ctx.Done():
+			t.Fatalf("summary was not refreshed for run %s: %v", r.ID, e.ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 

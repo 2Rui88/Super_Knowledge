@@ -151,9 +151,12 @@ func TestVisioFlowIsIndexedCitedAndServed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var report kb.IngestResult
-	readJSON(t, res.Body, &report)
-	if res.StatusCode != 200 || report.Word == nil || len(report.Word.Warnings) != 0 || len(report.Word.Flows) != 1 {
+	if res.StatusCode != http.StatusAccepted {
+		res.Body.Close()
+		t.Fatalf("upload HTTP %d", res.StatusCode)
+	}
+	report := waitIngest(t, e.ctx, app.URL, "product", res.Body, "done")
+	if report.Word == nil || len(report.Word.Warnings) != 0 || len(report.Word.Flows) != 1 {
 		t.Fatalf("upload %d: %+v", res.StatusCode, report)
 	}
 	flow := report.Word.Flows[0]

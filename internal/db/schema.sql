@@ -64,19 +64,8 @@ CREATE TABLE IF NOT EXISTS kb_pdf_files (
     PRIMARY KEY (tenant,library,document),
     FOREIGN KEY (tenant,library,source_id) REFERENCES kb_documents(tenant_id,library_id,id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS kb_pdf_tasks (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    tenant text NOT NULL, library text NOT NULL, document text NOT NULL,
-    page integer NOT NULL CHECK (page>0),
-    kind text NOT NULL CHECK (kind IN ('page','scan','image')),
-    state text NOT NULL DEFAULT 'pending',
-    box float8[] NOT NULL DEFAULT '{0,0,0,0}', jpeg bytea,
-    error text NOT NULL DEFAULT '', chunks integer NOT NULL DEFAULT 0,
-    FOREIGN KEY (tenant,library,document) REFERENCES kb_pdf_files ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS kb_pdf_pending ON kb_pdf_tasks(kind,id) WHERE state='pending';
-CREATE INDEX IF NOT EXISTS kb_pdf_task_document ON kb_pdf_tasks(tenant,library,document);
-
+ALTER TABLE kb_pdf_files ADD COLUMN IF NOT EXISTS published_at timestamptz;
+CREATE INDEX IF NOT EXISTS kb_pdf_source_version ON kb_pdf_files(tenant,library,source_id,version);
 CREATE TABLE IF NOT EXISTS kb_word_files (
     tenant_id text NOT NULL,
     library_id text NOT NULL,
@@ -213,3 +202,68 @@ CREATE TABLE IF NOT EXISTS sk_citations (
 
 -- Flow nodes a citation names, kept for look-back highlighting; absent for other sources.
 ALTER TABLE sk_citations ADD COLUMN IF NOT EXISTS nodes jsonb NOT NULL DEFAULT '[]';
+
+CREATE TABLE IF NOT EXISTS sk_jobs (
+    id text PRIMARY KEY,
+    kind text NOT NULL,
+    queue text NOT NULL,
+    tenant text NOT NULL,
+    target text NOT NULL,
+    parent_id text REFERENCES sk_jobs(id),
+    payload jsonb NOT NULL,
+    state text NOT NULL DEFAULT 'queued'
+        CHECK (state IN ('queued','running','waiting','retry','done','failed','dead','cancelled')),
+    attempt integer NOT NULL DEFAULT 0,
+    pending_children integer NOT NULL DEFAULT 0 CHECK (pending_children >= 0),
+    result jsonb,
+    error text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    delivered_at timestamptz,
+    next_attempt_at timestamptz,
+    started_at timestamptz,
+    finished_at timestamptz,
+    cancel_requested_at timestamptz,
+    lease_until timestamptz,
+    checked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS sk_jobs_undelivered ON sk_jobs(created_at,id)
+    WHERE state='queued' AND delivered_at IS NULL;
+CREATE INDEX IF NOT EXISTS sk_jobs_recovery ON sk_jobs(checked_at NULLS FIRST,id)
+    WHERE state IN ('queued','running','retry','waiting');
+CREATE INDEX IF NOT EXISTS sk_jobs_parent ON sk_jobs(parent_id);
+CREATE INDEX IF NOT EXISTS sk_jobs_target ON sk_jobs(tenant,target,created_at DESC);
+CREATE TABLE IF NOT EXISTS sk_dead_letters (
+    job_id text PRIMARY KEY REFERENCES sk_jobs(id),
+    attempt integer NOT NULL,
+    error text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS kb_uploads (
+    id text PRIMARY KEY,
+    seq bigint GENERATED ALWAYS AS IDENTITY,
+    tenant text NOT NULL,
+    library text NOT NULL,
+    document text NOT NULL,
+    root_id text NOT NULL UNIQUE REFERENCES sk_jobs(id),
+    format text NOT NULL,
+    filename text NOT NULL,
+    header_row integer NOT NULL,
+    metadata jsonb NOT NULL,
+    content bytea NOT NULL,
+    content_hash text NOT NULL,
+    converted bytea,
+    pdf_file text,
+    pdf_pages integer NOT NULL DEFAULT 0,
+    pdf_vision boolean NOT NULL DEFAULT false,
+    retry_root text REFERENCES sk_jobs(id),
+    FOREIGN KEY(tenant,library) REFERENCES kb_libraries(tenant_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS kb_uploads_target ON kb_uploads(tenant,library,document,seq DESC);
+CREATE TABLE IF NOT EXISTS kb_pdf_assets (
+    id text PRIMARY KEY,
+    kind text NOT NULL,
+    ordinal integer NOT NULL,
+    box double precision[] NOT NULL,
+    jpeg bytea NOT NULL
+);

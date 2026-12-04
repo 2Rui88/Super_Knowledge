@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"superknowledge/internal/agent"
+	"superknowledge/internal/jobs"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/memory"
 	"superknowledge/internal/pybridge"
-	"superknowledge/internal/worker"
 
 	"gopkg.in/yaml.v3"
 )
@@ -37,6 +37,7 @@ type Identity struct {
 }
 
 type HTTP struct {
+	AdminToken        string        `yaml:"-"`
 	Address           string        `yaml:"address"`
 	Token             string        `yaml:"-"`
 	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
@@ -76,9 +77,9 @@ type Models struct {
 // legacy .doc files into DOCX. Python, Dir and Grace say how a helper is started as a
 // subprocess when its service is not configured.
 type Services struct {
-	Python    string          `yaml:"python"`
-	Dir       string          `yaml:"dir"`
-	Grace     time.Duration   `yaml:"grace"`
+	Python    string           `yaml:"python"`
+	Dir       string           `yaml:"dir"`
+	Grace     time.Duration    `yaml:"grace"`
 	Docreader pybridge.Options `yaml:"docreader"`
 	Converter pybridge.Options `yaml:"converter"`
 }
@@ -95,7 +96,7 @@ type Settings struct {
 	Services  Services        `yaml:"services"`
 	Models    Models          `yaml:"models"`
 	Agent     agent.Settings  `yaml:"agent"`
-	Worker    worker.Settings `yaml:"worker"`
+	Queues    jobs.Settings   `yaml:"queues"`
 	Knowledge kb.Settings     `yaml:"knowledge"`
 	Memory    memory.Settings `yaml:"memory"`
 }
@@ -159,6 +160,7 @@ func (s *Settings) loadEnvironment() error {
 	}{
 		{"SK_TENANT", &s.Identity.Tenant}, {"SK_ACTOR", &s.Identity.Actor}, {"SK_AGENT", &s.Identity.Agent},
 		{"SK_ADDR", &s.HTTP.Address}, {"SK_DATABASE_URL", &s.Database.URL}, {"SK_REDIS_URL", &s.Redis.URL},
+		{"SK_QUEUE_REDIS_URL", &s.Queues.RedisURL},
 		{"SK_MODEL_BASE_URL", &s.Models.Chat.BaseURL}, {"SK_EMBEDDING_BASE_URL", &s.Models.Embedding.BaseURL},
 		{"SK_VISION_BASE_URL", &s.Models.Vision.BaseURL},
 		{"SK_DOCREADER_URL", &s.Services.Docreader.URL}, {"SK_CONVERTER_URL", &s.Services.Converter.URL},
@@ -175,7 +177,7 @@ func (s *Settings) loadEnvironment() error {
 		{"SK_CHAT_MODEL", &s.Models.Chat.Name}, {"SK_EMBEDDING_MODEL", &s.Models.Embedding.Name},
 		{"SK_MODEL_API_KEY", &s.Models.Chat.APIKey}, {"SK_EMBEDDING_API_KEY", &s.Models.Embedding.APIKey},
 		{"SK_VISION_MODEL", &s.Models.Vision.Name}, {"SK_VISION_API_KEY", &s.Models.Vision.APIKey},
-		{"SK_API_TOKEN", &s.HTTP.Token},
+		{"SK_API_TOKEN", &s.HTTP.Token}, {"SK_ADMIN_TOKEN", &s.HTTP.AdminToken},
 		{"SK_DOCREADER_TOKEN", &s.Services.Docreader.Token}, {"SK_CONVERTER_TOKEN", &s.Services.Converter.Token},
 	} {
 		if value, found := os.LookupEnv(field.key); found {
@@ -220,6 +222,9 @@ func SplitList(value string) []string {
 }
 
 func (s Settings) Validate() error {
+	if err := s.Queues.Validate(); err != nil {
+		return err
+	}
 	if s.Identity.Tenant == "" || s.Identity.Actor == "" || s.Identity.Agent == "" || len(s.Identity.AllowedLibraries) == 0 {
 		return errors.New("identity requires tenant, actor, agent, and at least one allowed library")
 	}
@@ -268,9 +273,6 @@ func (s Settings) Validate() error {
 		{"knowledge.word_image_timeout", s.Knowledge.WordImageTimeout}, {"knowledge.word_parse_timeout", s.Knowledge.WordParseTimeout},
 		{"knowledge.word_image_budget", s.Knowledge.WordImageBudget}, {"knowledge.word_table_timeout", s.Knowledge.WordTableTimeout},
 		{"knowledge.excel_parse_timeout", s.Knowledge.ExcelParseTimeout},
-		{"worker.poll_interval", s.Worker.PollInterval}, {"worker.maintenance_interval", s.Worker.MaintenanceInterval},
-		{"worker.run_timeout", s.Worker.RunTimeout}, {"worker.stale_grace", s.Worker.StaleGrace},
-		{"worker.summary_timeout", s.Worker.SummaryTimeout}, {"worker.persist_timeout", s.Worker.PersistTimeout},
 	} {
 		if field.value <= 0 {
 			return fmt.Errorf("%s must be a positive duration", field.name)
@@ -293,8 +295,8 @@ func (s Settings) Validate() error {
 		return errors.New("invalid knowledge retrieval, fusion or indexing settings")
 	}
 	if m.RecentCount < 1 || m.HistoryTokens < 1 || m.SummaryTokens < 1 || m.SummaryInput <= m.SummaryTokens ||
-		m.SummaryThreshold < 1 || s.Worker.Concurrency < 1 {
-		return errors.New("invalid memory budget, summary threshold, or worker concurrency")
+		m.SummaryThreshold < 1 {
+		return errors.New("invalid memory budget or summary threshold")
 	}
 	return nil
 }

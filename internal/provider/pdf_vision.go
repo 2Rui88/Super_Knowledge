@@ -15,7 +15,7 @@ func (c Client) RecognizePDF(ctx context.Context, image []byte, kind string) (kb
 	if kind == "scan" {
 		prompt += "这是扫描文档页，caption 留空。"
 	}
-	payload := map[string]any{"model": kb.PDFVisionModel, "messages": []any{
+	payload := map[string]any{"model": c.ChatModel, "messages": []any{
 		map[string]any{"role": "system", "content": prompt}, map[string]any{"role": "user", "content": []any{
 			map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(image)}}}}}, "response_format": map[string]string{"type": "json_object"}}
 	resp, err := c.send(ctx, "/chat/completions", payload)

@@ -33,7 +33,7 @@ func (a App) uploadWorkbook(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	result, err := a.Knowledge.Ingest(r.Context(), a.Principal.Tenant, kb.Document{
+	result, err := a.Ingestion.Upload(r.Context(), a.Principal.Tenant, kb.Document{
 		ID: id, Library: library, Title: file.Filename, Workbook: &file,
 	})
 	if errors.Is(err, kb.ErrWorkbookIndexes) {
@@ -48,7 +48,7 @@ func (a App) uploadWorkbook(w http.ResponseWriter, r *http.Request) {
 		a.failure(w, err)
 		return
 	}
-	respond(w, 200, result)
+	respond(w, http.StatusAccepted, result)
 }
 
 func workbookForm(r *http.Request) (kb.Workbook, error) {

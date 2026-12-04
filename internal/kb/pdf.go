@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 )
 
-const PDFVisionModel = "qwen4-max"
-const PDFEngine = "page-layout"
 const MaxPDFBytes = 32 << 20
 
 var ErrInvalidPDF = errors.New("invalid PDF")
@@ -48,11 +45,10 @@ type PDFVision interface {
 	RecognizePDF(context.Context, []byte, string) (PDFRecognition, error)
 }
 type PDFTask struct {
-	ID                                                        int64
-	Tenant, Library, Document, Filename, Version, Model, Kind string
-	Page                                                      int
-	Box                                                       [4]float64
-	Data                                                      []byte
+	Model, Kind string
+	Page        int
+	Box         [4]float64
+	Data        []byte
 }
 type PDFPiece struct {
 	Body     string
@@ -64,46 +60,17 @@ type PDFOutput struct {
 	Assets []PDFAsset
 	Pieces []PDFPiece
 }
-type PDFStatus struct {
-	Document string `json:"document"`
-	Pending  int    `json:"pending"`
-	Done     int    `json:"done"`
-	Failed   int    `json:"failed"`
-	Waiting  int    `json:"waiting_vision"`
-	Chunks   int    `json:"chunks"`
-	Error    string `json:"error,omitempty"`
-}
 type PDFStore interface {
-	QueuePDF(context.Context, string, string, string, []byte) (PDFStatus, error)
-	PDFStatus(context.Context, string, string, string) (PDFStatus, error)
-	ProcessPDFTask(context.Context, bool, func(context.Context, PDFTask) (PDFOutput, error)) (bool, error)
 	PDFUploadOriginal(context.Context, string, string, string) ([]byte, error)
 	PDFOriginal(context.Context, Scope, string) ([]byte, error)
 }
 type PDFPipeline struct {
-	Store    PDFStore
 	Reader   PDFReader
 	Vision   PDFVision
 	Embedder Embedder
 }
 
-func (p PDFPipeline) Work(ctx context.Context, warn func(error)) {
-	for ctx.Err() == nil {
-		ok, err := p.Store.ProcessPDFTask(ctx, p.Vision != nil, p.process)
-		if err != nil && ctx.Err() == nil {
-			warn(err)
-		}
-		if ok && err == nil {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
-		}
-	}
-}
-func (p PDFPipeline) process(ctx context.Context, t PDFTask) (PDFOutput, error) {
+func (p PDFPipeline) Process(ctx context.Context, t PDFTask) (PDFOutput, error) {
 	var out PDFOutput
 	if t.Kind == "page" {
 		page, err := p.Reader.ReadPDFPage(ctx, t.Data, t.Page)

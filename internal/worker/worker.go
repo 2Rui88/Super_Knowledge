@@ -2,175 +2,242 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
-	"sync"
-	"time"
 
+	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
+
+	"superknowledge/internal/jobs"
 	"superknowledge/internal/kb"
+	"superknowledge/internal/postgres"
 	"superknowledge/internal/run"
 )
-
-type Settings struct {
-	Concurrency         int           `yaml:"concurrency"`
-	PollInterval        time.Duration `yaml:"poll_interval"`
-	MaintenanceInterval time.Duration `yaml:"maintenance_interval"`
-	RunTimeout          time.Duration `yaml:"run_timeout"`
-	StaleGrace          time.Duration `yaml:"stale_grace"`
-	SummaryTimeout      time.Duration `yaml:"summary_timeout"`
-	PersistTimeout      time.Duration `yaml:"persist_timeout"`
-}
 
 type Executor interface {
 	Execute(context.Context, run.Run) (run.Outcome, error)
 }
 
-type Runs interface {
-	Claim(context.Context, run.Key) (run.Run, error)
-	Get(context.Context, string, string, string, string) (run.Run, error)
-	Emit(context.Context, string, string, any) error
-	Finish(context.Context, run.Run, run.Outcome) ([]run.Record, error)
-	Stale(context.Context, run.Key, time.Duration) ([]run.Run, error)
-	SummaryCandidates(context.Context, run.Key, int) ([]run.Key, error)
-}
-
 type Worker struct {
+	Queue            *jobs.Scheduler
+	Runs             postgres.Runs
 	Executor         Executor
-	Runs             Runs
-	CacheCommitted   func(context.Context, run.Key, []run.Record)
-	RefreshSummary   func(context.Context, run.Key) (bool, error)
-	SummaryThreshold int
-	Settings         Settings
 	Log              *slog.Logger
 	Principal        run.Key
 	Libraries        []string
-	mu               sync.Mutex
-	cancel           map[string]context.CancelFunc
+	SummaryThreshold int
+	CacheCommitted   func(context.Context, run.Key, []run.Record)
+	RefreshSummary   func(context.Context, run.Key) (bool, error)
 }
 
-func (w *Worker) Cancel(id string) {
-	w.mu.Lock()
-	cancel := w.cancel[id]
-	w.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+func (w Worker) Register() {
+	w.Queue.Handlers[jobs.AgentRun] = w.execute
+	w.Queue.Handlers[jobs.Summary] = w.refresh
+	w.Queue.Failures[jobs.AgentRun] = w.fail
+	w.Queue.Repair = w.repair
 }
 
-func (w *Worker) Work(ctx context.Context) {
-	w.mu.Lock()
-	w.cancel = map[string]context.CancelFunc{}
-	w.mu.Unlock()
-	var wg sync.WaitGroup
-	for i := 0; i < w.Settings.Concurrency; i++ {
-		wg.Go(func() { w.poll(ctx) })
-	}
-	wg.Go(func() { w.maintain(ctx) })
-	wg.Wait()
-}
-
-func (w *Worker) poll(ctx context.Context) {
-	tick := time.NewTicker(w.Settings.PollInterval)
-	defer tick.Stop()
-	for ctx.Err() == nil {
-		r, err := w.Runs.Claim(ctx, w.Principal)
-		if err == nil {
-			w.process(ctx, r)
-			continue
+func (w Worker) Start(ctx context.Context, key run.Key, requestID, question string, scope kb.Scope) (r run.Run, created bool, err error) {
+	var j jobs.Job
+	err = pgx.BeginFunc(ctx, w.Queue.DB, func(tx pgx.Tx) error {
+		r, created, err = w.Runs.StartTx(ctx, tx, key, requestID, question, scope)
+		if err != nil || !created {
+			return err
 		}
-		if !errors.Is(err, run.ErrNotFound) && ctx.Err() == nil {
-			w.Log.Warn("claim run", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
+		j, err = w.stageRun(ctx, tx, r.ID, key.Tenant)
+		return err
+	})
+	if err == nil && created {
+		w.Queue.Dispatch(j)
 	}
+	return
 }
 
-func (w *Worker) process(parent context.Context, r run.Run) {
-	ctx, cancel := context.WithTimeout(parent, w.Settings.RunTimeout)
-	w.mu.Lock()
-	w.cancel[r.ID] = cancel
-	w.mu.Unlock()
-	defer func() {
-		cancel()
-		w.mu.Lock()
-		delete(w.cancel, r.ID)
-		w.mu.Unlock()
-	}()
-	active, err := w.Runs.Get(ctx, r.ID, r.Key.Tenant, r.Key.Actor, r.Key.Agent)
-	if err != nil || active.Done() {
-		return
+func (w Worker) stageRun(ctx context.Context, tx pgx.Tx, id, tenant string) (jobs.Job, error) {
+	return w.Queue.Stage(ctx, tx, jobs.Job{ID: id, Kind: jobs.AgentRun, Tenant: tenant, Target: id})
+}
+
+func (w Worker) Stop(ctx context.Context, r run.Run) error {
+	if err := w.Queue.Cancel(ctx, r.ID); err != nil {
+		return err
 	}
-	if err := w.Runs.Emit(ctx, r.ID, "run_started", map[string]string{"status": "running"}); err != nil {
-		return
+	// Runs created before the deployment may not have a ledger record yet.
+	return pgx.BeginFunc(ctx, w.Queue.DB, func(tx pgx.Tx) error {
+		_, err := w.Runs.FinishTx(ctx, tx, r, run.Outcome{Status: "stopped", Reason: "user_stop", Usage: r.Usage})
+		if errors.Is(err, run.ErrTerminal) {
+			return nil
+		}
+		return err
+	})
+}
+
+func (w Worker) execute(ctx context.Context, j jobs.Job) (jobs.Outcome, error) {
+	r, err := w.Runs.ClaimJob(ctx, j.ID)
+	if errors.Is(err, run.ErrNotFound) {
+		current, err := w.Runs.Get(ctx, j.ID, j.Tenant, w.Principal.Actor, w.Principal.Agent)
+		if errors.Is(err, run.ErrNotFound) || err == nil && current.Done() {
+			return jobs.Outcome{}, nil
+		}
+		if err != nil {
+			return jobs.Outcome{}, err
+		}
+		return jobs.Outcome{}, fmt.Errorf("worker lost while executing run")
+	}
+	if err != nil {
+		return jobs.Outcome{}, err
 	}
 	allowed := kb.Scope{Tenant: w.Principal.Tenant, Libraries: w.Libraries}
-	if !allowed.AllowsLibraries(r.Scope.Tenant, r.Scope.Libraries) {
-		_, _ = w.Runs.Finish(ctx, r, run.Outcome{Status: "failed", Reason: "scope_revoked"})
-		return
+	if r.Key.Actor != w.Principal.Actor || r.Key.Agent != w.Principal.Agent || !allowed.AllowsLibraries(r.Scope.Tenant, r.Scope.Libraries) {
+		return jobs.Outcome{}, fmt.Errorf("scope_revoked: %w", asynq.SkipRetry)
+	}
+	if err := w.Runs.Emit(ctx, r.ID, "run_started", map[string]string{"status": "running"}); err != nil {
+		return jobs.Outcome{}, err
 	}
 	outcome, err := w.Executor.Execute(ctx, r)
 	if err != nil {
+		return jobs.Outcome{}, err
+	}
+	var stored []run.Record
+	return jobs.Outcome{AfterCommit: func(ctx context.Context) {
+		if len(stored) > 0 && w.CacheCommitted != nil {
+			w.CacheCommitted(ctx, r.Key, stored)
+		}
+	}, Write: func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = w.Runs.FinishTx(ctx, tx, r, outcome)
 		if errors.Is(err, run.ErrTerminal) {
-			return
+			return nil
 		}
-		outcome.Status = "failed"
-		outcome.Reason = "run_failed"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			outcome.Reason = "run_timeout"
+		if err != nil || outcome.Status != "completed" {
+			return err
 		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			outcome.Reason = "run_cancelled"
-		}
-		w.Log.Warn("run interrupted", "run", r.ID, "reason", outcome.Reason, "error", err)
-	}
-	// Persist even when the generation context was cancelled or timed out.
-	for attempt := 0; attempt < 2; attempt++ {
-		finish, cancelFinish := context.WithTimeout(context.WithoutCancel(parent), w.Settings.PersistTimeout)
-		stored, err := w.Runs.Finish(finish, r, outcome)
-		if err == nil && len(stored) > 0 && w.CacheCommitted != nil {
-			w.CacheCommitted(finish, r.Key, stored)
-		}
-		cancelFinish()
-		if err == nil || errors.Is(err, run.ErrTerminal) {
-			return
-		}
-		w.Log.Warn("persist run", "run", r.ID, "error", err)
-	}
+		return w.stageSummary(ctx, tx, r.Key)
+	}}, nil
 }
 
-func (w *Worker) maintain(ctx context.Context) {
-	tick := time.NewTicker(w.Settings.MaintenanceInterval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			runs, err := w.Runs.Stale(ctx, w.Principal, w.Settings.RunTimeout+w.Settings.StaleGrace)
-			if err == nil {
-				for _, r := range runs {
-					_, _ = w.Runs.Finish(ctx, r, run.Outcome{Status: "failed", Reason: "worker_lost"})
-				}
-			}
-			if w.RefreshSummary == nil {
-				continue
-			}
-			keys, err := w.Runs.SummaryCandidates(ctx, w.Principal, w.SummaryThreshold)
-			if err != nil {
-				continue
-			}
-			for _, key := range keys {
-				summaryCtx, cancel := context.WithTimeout(ctx, w.Settings.SummaryTimeout)
-				_, err := w.RefreshSummary(summaryCtx, key)
-				cancel()
-				if err != nil && ctx.Err() == nil {
-					w.Log.Warn("refresh session summary", "error", err)
-				}
-			}
+func (w Worker) fail(ctx context.Context, tx pgx.Tx, j jobs.Job) error {
+	r, err := w.Runs.FindJob(ctx, tx, j.ID)
+	if errors.Is(err, run.ErrNotFound) || err == nil && r.Done() {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	outcome := run.Outcome{Status: "failed", Reason: "run_failed", Usage: r.Usage}
+	switch {
+	case j.State == "cancelled":
+		outcome.Status, outcome.Reason = "stopped", "user_stop"
+	case j.Error == context.DeadlineExceeded.Error():
+		outcome.Reason = "run_timeout"
+	case j.Error == "worker lost while executing run":
+		outcome.Reason = "worker_lost"
+	case j.State == "failed":
+		outcome.Reason = "scope_revoked"
+	}
+	_, err = w.Runs.FinishTx(ctx, tx, r, outcome)
+	if errors.Is(err, run.ErrTerminal) {
+		return nil
+	}
+	return err
+}
+
+func (w Worker) stageSummary(ctx context.Context, tx pgx.Tx, key run.Key) error {
+	data, err := json.Marshal(key)
+	if err != nil {
+		return err
+	}
+	target := string(data)
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,1))", target); err != nil {
+		return err
+	}
+	var head, through int64
+	if err := tx.QueryRow(ctx, `SELECT last_sequence,summary_through FROM sk_sessions
+  WHERE tenant=$1 AND actor=$2 AND agent=$3 AND session=$4`, key.Tenant, key.Actor, key.Agent, key.Session).Scan(&head, &through); err != nil {
+		return err
+	}
+	if head-through < int64(w.SummaryThreshold) {
+		return nil
+	}
+	id := fmt.Sprintf("summary:%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%d", target, head))))
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sk_jobs WHERE id=$1 OR
+  (kind='summary.refresh' AND tenant=$2 AND target=$3 AND state IN ('queued','retry','running')))`, id, key.Tenant, target).Scan(&exists); err != nil || exists {
+		return err
+	}
+	_, err = w.Queue.Stage(ctx, tx, jobs.Job{ID: id, Kind: jobs.Summary, Tenant: key.Tenant, Target: target, Payload: data})
+	return err
+}
+
+func (w Worker) refresh(ctx context.Context, j jobs.Job) (jobs.Outcome, error) {
+	var key run.Key
+	if err := json.Unmarshal(j.Payload, &key); err != nil {
+		return jobs.Outcome{}, fmt.Errorf("invalid session key: %w", asynq.SkipRetry)
+	}
+	if w.RefreshSummary == nil {
+		return jobs.Outcome{}, nil
+	}
+	_, err := w.RefreshSummary(ctx, key)
+	return jobs.Outcome{}, err
+}
+
+func (w Worker) repair(ctx context.Context) error {
+	keys, err := w.Runs.SummaryCandidates(ctx, w.Principal, w.SummaryThreshold)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := pgx.BeginFunc(ctx, w.Queue.DB, func(tx pgx.Tx) error { return w.stageSummary(ctx, tx, key) }); err != nil {
+			return err
 		}
 	}
+	return pgx.BeginFunc(ctx, w.Queue.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT r.id,r.status FROM sk_runs r WHERE r.tenant=$1 AND r.actor=$2 AND r.agent=$3
+   AND r.status IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM sk_jobs j WHERE j.id=r.id)
+   ORDER BY r.created_at LIMIT 100 FOR UPDATE OF r SKIP LOCKED`, w.Principal.Tenant, w.Principal.Actor, w.Principal.Agent)
+		if err != nil {
+			return err
+		}
+		type legacy struct{ ID, Status string }
+		items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[legacy])
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if item.Status == "queued" {
+				if _, err := w.stageRun(ctx, tx, item.ID, w.Principal.Tenant); err != nil {
+					return err
+				}
+			} else if err := w.fail(ctx, tx, jobs.Job{ID: item.ID, Error: "worker lost while executing run"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (w Worker) Retry(ctx context.Context, j jobs.Job) (jobs.Job, error) {
+	if j.Kind == jobs.Summary {
+		var next jobs.Job
+		err := pgx.BeginFunc(ctx, w.Queue.DB, func(tx pgx.Tx) error {
+			var err error
+			next, err = w.Queue.Stage(ctx, tx, jobs.Job{Kind: j.Kind, Tenant: j.Tenant, Target: j.Target, Payload: j.Payload})
+			return err
+		})
+		if err == nil {
+			w.Queue.Dispatch(next)
+		}
+		return next, err
+	}
+	r, err := w.Runs.Get(ctx, j.ID, j.Tenant, w.Principal.Actor, w.Principal.Agent)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	next, _, err := w.Start(ctx, r.Key, run.ID(), r.Question, r.Scope)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	return w.Queue.Get(ctx, next.ID)
 }

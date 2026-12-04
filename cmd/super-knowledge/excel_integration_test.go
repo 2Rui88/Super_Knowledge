@@ -47,7 +47,7 @@ func TestExcelUploadSearchAndCitation(t *testing.T) {
 	}
 	app := e.app(t, true)
 	path := app.URL + "/api/knowledge-bases/product/workbooks/orders"
-	upload := func(data []byte, expected int) kb.IngestResult {
+	upload := func(data []byte, want string) kb.IngestResult {
 		t.Helper()
 		var payload bytes.Buffer
 		form := multipart.NewWriter(&payload)
@@ -75,19 +75,17 @@ func TestExcelUploadSearchAndCitation(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
-		if res.StatusCode != expected {
+		if res.StatusCode != http.StatusAccepted {
 			data, _ := io.ReadAll(res.Body)
-			t.Fatalf("upload HTTP %d, want %d: %s", res.StatusCode, expected, data)
+			t.Fatalf("upload HTTP %d: %s", res.StatusCode, data)
 		}
-		var result kb.IngestResult
-		readJSON(t, res.Body, &result)
-		return result
+		return waitIngest(t, e.ctx, app.URL, "product", res.Body, want)
 	}
-	first := upload(original, 200)
+	first := upload(original, "done")
 	if first.Chunks != 3 || first.IndexRows != 3 || first.Version == "" {
 		t.Fatalf("wrong Excel publication: %+v", first)
 	}
-	if repeat := upload(original, 200); repeat != first {
+	if repeat := upload(original, "done"); repeat != first {
 		t.Fatalf("repeat upload changed version: %+v", repeat)
 	}
 	scope := kb.Scope{Tenant: e.principal.Tenant, Libraries: []string{"product"}}
@@ -160,7 +158,7 @@ func TestExcelUploadSearchAndCitation(t *testing.T) {
 		t.Fatalf("citation did not open original July row 5: %d %+v", status, sheet)
 	}
 
-	upload([]byte("invalid"), 422)
+	upload([]byte("invalid"), "failed")
 	if hit := search("keyword", "O003").Results[0]; hit.Version != first.Version {
 		t.Fatalf("failed parse replaced current version: %+v", hit)
 	}
@@ -176,7 +174,7 @@ func TestExcelUploadSearchAndCitation(t *testing.T) {
 	if hit := search("hybrid", "O003").Results[0]; hit.Version != first.Version {
 		t.Fatalf("failed embedding replaced current version: %+v", hit)
 	}
-	second := upload(updated, 200)
+	second := upload(updated, "done")
 	if second.Version == first.Version || second.Chunks != 3 || second.IndexRows != 3 {
 		t.Fatalf("updated workbook did not publish a distinct version: %+v", second)
 	}

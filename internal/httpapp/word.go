@@ -60,16 +60,13 @@ func (a App) uploadWord(w http.ResponseWriter, r *http.Request) {
 		a.failure(w, err)
 		return
 	}
-	out, err := a.Knowledge.Ingest(r.Context(), a.Principal.Tenant, kb.Document{ID: id, Library: library, Word: &kb.WordFile{Filename: name, Content: data}})
-	switch {
-	case errors.Is(err, kb.ErrInvalidWord):
-		respond(w, 422, map[string]string{"error": "无法解析 Word 文件，或没有可索引内容。"})
-	case errors.Is(err, kb.ErrWordUnavailable):
-		respond(w, 503, map[string]string{"error": "Word 解析依赖不可用。请检查 DocReader；旧版 .doc 还需要 LibreOffice。"})
-	case err != nil:
+	out, err := a.Ingestion.Upload(r.Context(), a.Principal.Tenant, kb.Document{ID: id, Library: library, Word: &kb.WordFile{Filename: name, Content: data}})
+	if errors.Is(err, kb.ErrInvalidWord) {
+		respond(w, 422, map[string]string{"error": "Word 文件为空或无效。"})
+	} else if err != nil {
 		a.failure(w, err)
-	default:
-		respond(w, 200, out)
+	} else {
+		respond(w, http.StatusAccepted, out)
 	}
 }
 

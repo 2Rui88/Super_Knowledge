@@ -16,14 +16,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"superknowledge/internal/ingestion"
+	"superknowledge/internal/jobs"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/run"
 )
 
 type Runs interface {
-	Start(context.Context, run.Key, string, string, kb.Scope) (run.Run, bool, error)
 	Get(context.Context, string, string, string, string) (run.Run, error)
-	Finish(context.Context, run.Run, run.Outcome) ([]run.Record, error)
 	Citation(context.Context, string, string, string, string) (run.CitationRecord, error)
 	CitationList(context.Context, string) ([]map[string]string, error)
 	Events(context.Context, string, int64) ([]run.Event, error)
@@ -32,28 +32,33 @@ type Runs interface {
 type Knowledge interface {
 	Libraries(context.Context, kb.Scope) ([]kb.Library, error)
 	Chunk(context.Context, kb.Scope, string, bool) (kb.Chunk, error)
-	Ingest(context.Context, string, kb.Document) (kb.IngestResult, error)
 	Workbook(context.Context, kb.Scope, kb.Chunk) (kb.Workbook, error)
 	Worksheet(context.Context, kb.Scope, kb.Chunk) ([]kb.ExcelRecord, error)
 }
 
-type Stopper interface{ Cancel(string) }
+type RunJobs interface {
+	Start(context.Context, run.Key, string, string, kb.Scope) (run.Run, bool, error)
+	Stop(context.Context, run.Run) error
+	Retry(context.Context, jobs.Job) (jobs.Job, error)
+}
 
 type App struct {
-	PDF              kb.PDFStore
-	PDFPreview       func(context.Context, []byte, kb.PDFLocation) ([]byte, error)
-	PDFVisionEnabled bool
-	Store            Runs
-	Knowledge        Knowledge
-	Worker           Stopper
-	Principal        run.Key
-	Libraries        []string
-	Token            string
-	ModelName        string
-	Log              *slog.Logger
-	Ping             func(context.Context) error
-	StreamPoll       time.Duration
-	StreamHeartbeat  time.Duration
+	PDF             kb.PDFStore
+	PDFPreview      func(context.Context, []byte, kb.PDFLocation) ([]byte, error)
+	Ingestion       ingestion.Service
+	Store           Runs
+	Knowledge       Knowledge
+	Runs            RunJobs
+	Queue           *jobs.Scheduler
+	Principal       run.Key
+	Libraries       []string
+	Token           string
+	AdminToken      string
+	ModelName       string
+	Log             *slog.Logger
+	Ping            func(context.Context) error
+	StreamPoll      time.Duration
+	StreamHeartbeat time.Duration
 }
 
 //go:embed app.js
@@ -78,8 +83,13 @@ func (a App) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/knowledge-bases/{library}/workbooks/{document}", a.authorize(a.uploadWorkbook))
 	mux.HandleFunc("GET /api/knowledge-bases/{library}/pdfs/{document}/original", a.authorize(a.pdfOriginal))
 	mux.HandleFunc("POST /api/knowledge-bases/{library}/pdfs", a.authorize(a.uploadPDF))
-	mux.HandleFunc("GET /api/knowledge-bases/{library}/pdfs/{document}", a.authorize(a.pdfStatus))
 	mux.HandleFunc("PUT /api/knowledge-bases/{library}/word/{document}", a.authorize(a.uploadWord))
+	mux.HandleFunc("GET /api/knowledge-bases/{library}/ingestions/{id}", a.authorize(a.ingestionStatus))
+	mux.HandleFunc("POST /api/knowledge-bases/{library}/ingestions/{id}/retry", a.authorize(a.retryIngestion))
+	mux.HandleFunc("POST /api/knowledge-bases/{library}/ingestions/{id}/cancel", a.authorize(a.cancelIngestion))
+	mux.HandleFunc("GET /api/admin/queues", a.authorizeAdmin(a.queueStatus))
+	mux.HandleFunc("GET /api/admin/jobs", a.authorizeAdmin(a.deadJobs))
+	mux.HandleFunc("POST /api/admin/jobs/{id}/retry", a.authorizeAdmin(a.retryJob))
 	mux.HandleFunc("POST /api/sessions/{session_id}/agent-runs", a.authorize(a.start))
 	mux.HandleFunc("GET /api/agent-runs/{id}", a.authorize(a.get))
 	mux.HandleFunc("GET /api/agent-runs/{id}/events", a.authorize(a.events))
@@ -152,7 +162,7 @@ func (a App) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope.Documents, scope.Tags = req.Documents, req.Tags
-	running, created, err := a.Store.Start(r.Context(), key, req.ClientID, req.Question, scope)
+	running, created, err := a.Runs.Start(r.Context(), key, req.ClientID, req.Question, scope)
 	if err != nil {
 		a.failure(w, err)
 		return
@@ -199,13 +209,10 @@ func (a App) stop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !current.Done() {
-		_, err = a.Store.Finish(r.Context(), current, run.Outcome{Status: "stopped", Reason: "user_stop", Usage: current.Usage})
+		err = a.Runs.Stop(r.Context(), current)
 		if err != nil && !errors.Is(err, run.ErrTerminal) {
 			a.failure(w, err)
 			return
-		}
-		if a.Worker != nil {
-			a.Worker.Cancel(current.ID)
 		}
 		current, err = a.authRun(r.Context(), current.ID)
 		if err != nil {

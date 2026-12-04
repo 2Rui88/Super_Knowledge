@@ -6,9 +6,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"superknowledge/config"
 	"superknowledge/internal/bootstrap"
@@ -30,14 +32,15 @@ func execute(ctx context.Context, args []string) error {
 		command, args = args[0], args[1:]
 	}
 	if command == "help" || command == "-h" {
-		fmt.Println("super-knowledge [serve | seed -dir testdata/knowledge | search -query text [-mode hybrid] [-libraries finance]] [-config file]")
+		fmt.Println("super-knowledge [serve | api | worker | seed -dir testdata/knowledge | search -query text [-mode hybrid] [-libraries finance]] [-config file]")
 		return nil
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	settingsPath := flags.String("config", "", "application YAML configuration override")
 	var path, query, mode, libraryList string
 	switch command {
-	case "serve":
+	case "serve", "api", "worker":
+	case "healthcheck":
 	case "seed":
 		flags.StringVar(&path, "dir", "testdata/knowledge", "directory with manifest.json and Markdown, Excel, or Word documents")
 	case "search":
@@ -52,6 +55,22 @@ func execute(ctx context.Context, args []string) error {
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected command arguments")
+	}
+	if command == "healthcheck" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:8090/healthz", nil)
+		if err != nil {
+			return err
+		}
+		client := http.Client{Timeout: 2 * time.Second}
+		response, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("health check returned %s", response.Status)
+		}
+		return nil
 	}
 
 	settings, err := config.Load(*settingsPath)
@@ -77,7 +96,7 @@ func execute(ctx context.Context, args []string) error {
 		}
 		return printJSON(result)
 	default:
-		return app.Serve(ctx)
+		return app.Serve(ctx, command)
 	}
 }
 

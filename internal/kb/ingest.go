@@ -47,36 +47,72 @@ func (s Service) EnsureLibrary(ctx context.Context, tenant string, library Libra
 	return s.Repository.EnsureLibrary(ctx, tenant, library)
 }
 
+type Prepared struct {
+	Document Document
+	Result   IngestResult
+	Model    string
+	Chunks   []Chunk
+	Entries  []IndexEntry
+}
+
 func (s Service) Ingest(ctx context.Context, tenant string, document Document) (IngestResult, error) {
+	prepared, err := s.Prepare(ctx, tenant, document)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	if err := s.Repository.Publish(ctx, tenant, prepared.Document, prepared.Result.Version, prepared.Model, prepared.Chunks, prepared.Entries); err != nil {
+		return IngestResult{}, err
+	}
+	result := prepared.Result
+	version := result.Version
+	if result.Word != nil {
+		if s.FlowSink != nil {
+			var ready []WordFlow
+			for _, flow := range result.Word.Flows {
+				if flow.Status == "parsed" {
+					ready = append(ready, flow)
+				}
+			}
+			if len(ready) > 0 {
+				if err := s.FlowSink.PublishWordFlows(ctx, tenant, DocumentRef{Library: document.Library, Document: document.ID, Version: version}, ready); err != nil {
+					result.Word.Warnings = append(result.Word.Warnings, "Visio 流程图发布失败")
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+func (s Service) Prepare(ctx context.Context, tenant string, document Document) (Prepared, error) {
 	if document.ID == "" || document.Library == "" || document.Word == nil && strings.TrimSpace(document.Title) == "" {
-		return IngestResult{}, errors.New("document id, library and title are required")
+		return Prepared{}, errors.New("document id, library and title are required")
 	}
 	if document.Word != nil && (document.Workbook != nil || strings.TrimSpace(document.Markdown) != "") {
-		return IngestResult{}, ErrInvalidWord
+		return Prepared{}, ErrInvalidWord
 	}
 	if document.Word == nil && document.Workbook == nil && strings.TrimSpace(document.Markdown) == "" {
-		return IngestResult{}, errors.New("markdown is required")
+		return Prepared{}, errors.New("markdown is required")
 	}
 	var model string
 	if document.Workbook == nil {
 		var err error
 		model, err = s.Repository.LibraryEmbeddingModel(ctx, tenant, document.Library)
 		if err != nil {
-			return IngestResult{}, fmt.Errorf("load library for ingest: %w", err)
+			return Prepared{}, fmt.Errorf("load library for ingest: %w", err)
 		}
 	} else {
 		libraries, err := s.Libraries(ctx, Scope{Tenant: tenant, Libraries: []string{document.Library}})
 		if err != nil {
-			return IngestResult{}, fmt.Errorf("load library for Excel ingest: %w", err)
+			return Prepared{}, fmt.Errorf("load library for Excel ingest: %w", err)
 		}
 		if len(libraries) == 0 || !libraries[0].Keyword || libraries[0].EmbeddingModel == "" {
-			return IngestResult{}, ErrWorkbookIndexes
+			return Prepared{}, ErrWorkbookIndexes
 		}
 		model = libraries[0].EmbeddingModel
 	}
 	extra, err := json.Marshal(document.Questions)
 	if err != nil {
-		return IngestResult{}, err
+		return Prepared{}, err
 	}
 	source := document.Title + "\x00" + strings.ReplaceAll(document.Markdown, "\r\n", "\n") + "\x00" + string(extra)
 	// Preserve IDs already published under the original chunking rule.
@@ -90,7 +126,7 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 		var parsed ParsedWord
 		document, parsed, err = s.prepareWord(ctx, document)
 		if err != nil {
-			return IngestResult{}, err
+			return Prepared{}, err
 		}
 		var described []string
 		for _, figure := range document.Word.Figures {
@@ -104,7 +140,7 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 			wordFlowSignature(document.Word))
 		chunks, err = splitWord(document, version, parsed, s.Settings)
 		if err != nil {
-			return IngestResult{}, err
+			return Prepared{}, err
 		}
 	} else if document.Workbook == nil {
 		chunks = splitMarkdown(document, version, s.Settings.ChunkRunes)
@@ -115,29 +151,29 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 		}
 		if !IsExcel(book.Filename) || len(book.Content) == 0 || len(book.Content) > MaxWorkbookBytes ||
 			book.HeaderRow < 1 || book.HeaderRow > 1048576 || len(document.Questions) > 0 {
-			return IngestResult{}, ErrInvalidWorkbook
+			return Prepared{}, ErrInvalidWorkbook
 		}
 		document.Workbook = &book
 		records, err := s.parseWorkbook(ctx, book)
 		if err != nil {
-			return IngestResult{}, err
+			return Prepared{}, err
 		}
 		version = fingerprint(fmt.Sprintf("excel-v1\x00%s\x00%s\x00%d\x00%d\x00%s",
 			document.Title, book.Filename, book.HeaderRow, s.Settings.ChunkRunes, fingerprint(string(book.Content))))
 		chunks = splitExcel(document, version, records, s.Settings.ChunkRunes)
 		if len(chunks) == 0 {
-			return IngestResult{}, fmt.Errorf("%w: workbook has no indexable rows", ErrInvalidWorkbook)
+			return Prepared{}, fmt.Errorf("%w: workbook has no indexable rows", ErrInvalidWorkbook)
 		}
 	}
 	if len(chunks) == 0 {
 		if document.Word != nil {
-			return IngestResult{}, fmt.Errorf("%w: Word document has no indexable content", ErrInvalidWord)
+			return Prepared{}, fmt.Errorf("%w: Word document has no indexable content", ErrInvalidWord)
 		}
-		return IngestResult{}, errors.New("document has no indexable content")
+		return Prepared{}, errors.New("document has no indexable content")
 	}
 	for ordinal := range document.Questions {
 		if ordinal < 1 || ordinal > len(chunks) {
-			return IngestResult{}, fmt.Errorf("generated question references nonexistent chunk %d", ordinal)
+			return Prepared{}, fmt.Errorf("generated question references nonexistent chunk %d", ordinal)
 		}
 	}
 	entries := make([]IndexEntry, 0, len(chunks))
@@ -155,7 +191,7 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 	}
 	if model != "" {
 		if s.Embedder == nil || s.Embedder.ID() != model {
-			return IngestResult{}, fmt.Errorf("embedding adapter for library model %q is unavailable", model)
+			return Prepared{}, fmt.Errorf("embedding adapter for library model %q is unavailable", model)
 		}
 		for start := 0; start < len(entries); start += s.Settings.EmbeddingBatch {
 			batch := entries[start:min(start+s.Settings.EmbeddingBatch, len(entries))]
@@ -165,40 +201,24 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 			}
 			vectors, err := s.Embedder.Embed(ctx, input)
 			if err != nil {
-				return IngestResult{}, fmt.Errorf("embed document: %w", err)
+				return Prepared{}, fmt.Errorf("embed document: %w", err)
 			}
 			if len(vectors) != len(batch) {
-				return IngestResult{}, errors.New("embedding response count does not match input")
+				return Prepared{}, errors.New("embedding response count does not match input")
 			}
 			for i, vector := range vectors {
 				if err := validateVector(vector); err != nil {
-					return IngestResult{}, err
+					return Prepared{}, err
 				}
 				batch[i].Vector = vector
 			}
 		}
 	}
-	if err := s.Repository.Publish(ctx, tenant, document, version, model, chunks, entries); err != nil {
-		return IngestResult{}, err
-	}
 	result := IngestResult{Document: document.ID, Version: version, Chunks: len(chunks), IndexRows: len(entries)}
 	if document.Word != nil {
 		result.Word = &WordIngestReport{Warnings: document.Word.Warnings, Flows: document.Word.Flows}
-		if s.FlowSink != nil {
-			var ready []WordFlow
-			for _, flow := range result.Word.Flows {
-				if flow.Status == "parsed" {
-					ready = append(ready, flow)
-				}
-			}
-			if len(ready) > 0 {
-				if err := s.FlowSink.PublishWordFlows(ctx, tenant, DocumentRef{Library: document.Library, Document: document.ID, Version: version}, ready); err != nil {
-					result.Word.Warnings = append(result.Word.Warnings, "Visio 流程图发布失败")
-				}
-			}
-		}
 	}
-	return result, nil
+	return Prepared{Document: document, Result: result, Model: model, Chunks: chunks, Entries: entries}, nil
 }
 
 // wordFlowSignature covers the Visio content that reaches the index, so a changed rendering or a newly

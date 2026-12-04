@@ -56,7 +56,7 @@ func (a App) uploadPDF(w http.ResponseWriter, r *http.Request) {
 		a.failure(w, err)
 		return
 	}
-	status, err := a.PDF.QueuePDF(r.Context(), a.Principal.Tenant, r.PathValue("library"), h.Filename, data)
+	status, err := a.Ingestion.UploadPDF(r.Context(), a.Principal.Tenant, r.PathValue("library"), h.Filename, data)
 	if errors.Is(err, kb.ErrInvalidPDF) {
 		respond(w, 422, map[string]string{"error": "无效的 PDF 文件"})
 		return
@@ -71,7 +71,10 @@ func (a App) pdfOriginal(w http.ResponseWriter, r *http.Request) {
 	if !a.pdfAccess(w, r) {
 		return
 	}
-	data, err := a.PDF.PDFUploadOriginal(r.Context(), a.Principal.Tenant, r.PathValue("library"), r.PathValue("document"))
+	data, err := a.Ingestion.OriginalPDF(r.Context(), a.Principal.Tenant, r.PathValue("library"), r.PathValue("document"))
+	if errors.Is(err, kb.ErrForbidden) {
+		data, err = a.PDF.PDFUploadOriginal(r.Context(), a.Principal.Tenant, r.PathValue("library"), r.PathValue("document"))
+	}
 	if err != nil {
 		a.failure(w, err)
 		return
@@ -80,17 +83,6 @@ func (a App) pdfOriginal(w http.ResponseWriter, r *http.Request) {
 	serve(w, "application/pdf", data)
 }
 
-func (a App) pdfStatus(w http.ResponseWriter, r *http.Request) {
-	if !a.pdfAccess(w, r) {
-		return
-	}
-	status, err := a.PDF.PDFStatus(r.Context(), a.Principal.Tenant, r.PathValue("library"), r.PathValue("document"))
-	if err != nil {
-		a.failure(w, err)
-		return
-	}
-	respond(w, 200, map[string]any{"status": status, "vision_enabled": a.PDFVisionEnabled, "engine": kb.PDFEngine})
-}
 func (a App) pdfSource(w http.ResponseWriter, r *http.Request, scope kb.Scope, c kb.Chunk) {
 	if a.PDF == nil {
 		a.failure(w, kb.ErrForbidden)

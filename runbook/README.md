@@ -2,20 +2,30 @@
 
 ## 使用 Docker 启动并生成知识库
 
-在项目根目录运行以下命令。Compose 会构建应用镜像，并启动 ParadeDB 和 Redis。应用镜像包含 Go 服务、Python 解析包 `docreader`、转换包 `converter`、LibreOffice 和中文字体。
+在项目根目录运行以下命令。Compose 启动 `api`、`worker`、`docreader`、`converter`、ParadeDB 和 Redis。API 和 worker 共用 Go 镜像，解析和转换通过内部 HTTP 服务完成。LibreOffice 和中文字体安装在 `converter` 镜像中。
 
 ```powershell
 docker compose up -d --build --wait
-docker compose run --rm app seed
+docker compose run --rm --no-deps api seed
 ```
 
 打开 [本地智能推理页面](http://127.0.0.1:8090/)，在「资料范围与连接」中填写访问令牌。默认仅映射本机地址，令牌为 `super-knowledge-local`，可以通过环境变量或本地 `.env` 的 `SK_API_TOKEN` 修改。示例语料由 `seed` 显式导入。应用、PostgreSQL 和 Redis 的宿主机端口分别可由 `SK_APP_PORT`、`SK_POSTGRES_PORT` 和 `SK_REDIS_PORT` 覆盖，容器之间使用 Compose 的服务名和容器端口。PostgreSQL 使用命名卷存储索引、原始上传文档和引用记录。
 
 构建镜像时下载 Go 模块默认走 Go 官方代理。网络访问不了时，先在项目根目录的 `.env` 里设置 `SK_BUILD_GOPROXY`，例如 `https://goproxy.cn,direct`，再执行上面的命令。
 
+### 从单容器版本升级
+
+1. 停止新的上传和提问，等待旧部署处理已有任务。旧库可查询 `SELECT kind,state,count(*) FROM kb_pdf_tasks GROUP BY kind,state;`。旧部署未配置视觉服务时，待识别图片可能一直排队，切换后可重新上传对应 PDF。
+2. 使用 `pg_dump` 备份现有 PostgreSQL 数据。保留原 Compose 项目名和命名卷。停止旧 `app` 后，从新版本目录执行 `docker compose up -d --build --wait --remove-orphans`。
+3. 用 `docker compose ps` 检查六个服务的健康状态。可用 `docker compose logs --tail=100 api worker docreader converter` 查看启动日志。已发布的 PDF 和旧引用继续读取原记录。旧队列表留在已有数据库中供核对，新 worker 消费 `sk_jobs` 账本中的任务。
+
+PostgreSQL 命名卷保存原始上传、索引和任务账本。Redis 命名卷保存 AOF。Compose 默认使用 Redis 的 0 号库缓存历史、1 号库投递任务。
+
+可以用 `docker compose up -d --scale worker=2 --wait` 增加 worker 副本。各副本使用相同的身份、队列、模型和依赖设置。API 和 worker 可用同一镜像分别执行 `api`、`worker` 命令。单进程部署执行 `serve`。同一宿主机直接运行两个角色时，分别设置 `SK_ADDR` 以避免端口冲突。
+
 ## 使用宿主机运行 Go 服务
 
-只启动 Compose 的数据库和缓存，再在宿主机运行 Go 服务。需要 Go 1.25 或更新版本。若 Docker 版应用已占用 8090，先运行 `docker compose stop app`。
+只启动 Compose 的数据库和缓存，再在宿主机运行 Go 服务。需要 Go 1.25 或更新版本。若 Docker 版应用已占用 8090，先运行 `docker compose stop api worker`。
 
 ```powershell
 docker compose up -d --wait postgres redis
@@ -29,7 +39,7 @@ go run ./cmd/super-knowledge serve
 
 ## 导入 Excel 并检查原表引用
 
-Docker 版应用自带 DocReader。使用宿主机版时，先在应用使用的 Python 中安装依赖。
+Compose 已启动独立的 DocReader。使用宿主机版时，先在应用使用的 Python 中安装依赖。
 
 ```powershell
 python -m pip install -r docreader/requirements.txt
@@ -42,7 +52,7 @@ go run ./cmd/super-knowledge serve
 
 ## 导入 Word 并检查引用
 
-在页面展开「导入 Word」，选择知识库并上传 `.docx` 或 `.doc`。也可通过 `PUT /api/knowledge-bases/{library}/word/{document}` 上传 multipart 字段 `file`。旧版 `.doc` 由 `converter` 调用 LibreOffice 转成 `.docx` 后解析：Docker 版应用自带 LibreOffice；宿主机需要自行安装，`soffice` 不在 PATH 上时用环境变量 `CONVERTER_SOFFICE` 指定它的路径。
+在页面展开「导入 Word」，选择知识库并上传 `.docx` 或 `.doc`。也可通过 `PUT /api/knowledge-bases/{library}/word/{document}` 上传 multipart 字段 `file`。旧版 `.doc` 由 `converter` 调用 LibreOffice 转成 `.docx` 后解析。Compose 的 converter 镜像已安装 LibreOffice。宿主机使用子进程方式时需安装 LibreOffice，可用 `CONVERTER_SOFFICE` 指定 `soffice` 路径。
 
 表格结论的引用可打开原表并高亮原行，图片引用可打开对应的嵌入图片。启用普通图片描述时，配置 `SK_VISION_BASE_URL`、`SK_VISION_MODEL` 和 `SK_VISION_API_KEY`，使用支持图片输入的 OpenAI 兼容模型，每张图片的描述时限由 `knowledge.word_image_timeout` 控制，默认 30 秒。视觉模型未配置时仍可导入正文和表格。
 
@@ -56,14 +66,16 @@ Word 的字符预算可通过 `knowledge.word_chunk_runes`、`knowledge.word_ove
 
 | 方式 | 配置 | 适用 |
 | --- | --- | --- |
-| 本地子进程 | `services.docreader.url` 和 `services.converter.url` 留空 | 本地开发，以及当前的应用镜像。每次调用临时启动 `python -m docreader` 或 `python -m converter` |
-| 常驻服务 | 两个 `url` 分别指向两个服务 | 生产部署。文件只上传一次，之后按页读取 |
+| 本地子进程 | `services.docreader.url` 和 `services.converter.url` 留空 | 本地开发。每次调用临时启动 `python -m docreader` 或 `python -m converter` |
+| 常驻服务 | 两个 `url` 分别指向两个服务 | Compose 部署。PDF 缓存有效时按页读取 |
 
 - 本地方式的解释器和包目录由 `services.python`、`services.dir` 指定，也可用环境变量 `SK_DOCREADER_PYTHON`、`SK_DOCREADER_DIR` 覆盖。`services.grace` 是子进程到了时限后留给自己收尾的时间。
 - 服务方式用环境变量 `SK_DOCREADER_URL`、`SK_CONVERTER_URL` 设置地址，`SK_DOCREADER_TOKEN`、`SK_CONVERTER_TOKEN` 设置共享令牌。Go 服务启动时会等到两个服务就绪并核对协议版本；版本不一致时直接拒绝启动，两个程序的镜像需要一起发布。
 - 单次请求的最长等待是各自的 `timeout`，启动等待是 `ready_timeout`。`services.converter.timeout` 要长于 converter 自己的转换时限（环境变量 `CONVERTER_TIMEOUT`，默认 300 秒）。
-- 常驻服务目前需要在镜像外单独启动：`python -m docreader.server`（默认端口 8091）和 `python -m converter.server`（默认端口 8092），各自监听 `GET /healthz` 和 `GET /info`。Compose 还没有把它们拆成独立的服务，见[任务队列重构交接说明](../docs/任务队列重构交接说明.md)。
+- Compose 通过内部网络访问 `docreader:8091` 和 `converter:8092`。两个服务各有健康检查、CPU 和内存上限。可用 `SK_DOCREADER_CPUS`、`SK_DOCREADER_MEMORY`、`SK_CONVERTER_CPUS`、`SK_CONVERTER_MEMORY` 和 `SK_CONVERTER_WORKERS` 调整，默认各 2 CPU、1 GiB，converter 并发默认 2。三套镜像共用 `SK_IMAGE_TAG`，默认 `local`。
 - 文件无效、超过大小限制等错误不会重试；服务连接不上、忙或转换超时按“暂时不可用”处理。
+
+转换镜像中实测了空白基线、短文本、长文本和表格四份由 LibreOffice 生成的 Word 97 测试文件。三个非空文件转换用时 2.15–5.13 秒，单进程峰值 RSS 约 213 MiB，空白文件耗时 3.43 秒。本组夹具没有超时，保留内层 300 秒、Go 请求 6 分钟、队列任务 7 分钟的部署默认值。用独立容器把内层时限降为 0.25 秒后，实际 LibreOffice 返回可重试的 HTTP 502，进程组退出。无效文件返回不可重试的 HTTP 422。这组结果可用于复核转换链路和超时处理，生产负载的吞吐与超时仍需用实际文档复测。
 
 ## 单独检查检索工具
 
@@ -92,19 +104,27 @@ go test -count=1 -v ./...
 不在宿主机安装 Go 和 Python 也能完成构建和测试。以下命令在项目根目录执行，Go 的模块和编译缓存放在命名卷里，重复执行时不用重新下载。
 
 ```powershell
-# 构建应用镜像。访问不了 Go 官方代理时，用构建参数换成可用的代理。
-docker build --build-arg GOPROXY=https://goproxy.cn,direct -t super-knowledge-app:local .
+docker compose up -d --build --wait
+docker run --rm -v "${PWD}:/src:ro" -w /src super-knowledge-docreader:local python -m unittest discover -t . -s servicekit/tests
+docker run --rm -v "${PWD}:/src:ro" -w /src super-knowledge-docreader:local python -m unittest discover -t . -s docreader/tests
+docker run --rm -v "${PWD}:/src:ro" -w /src super-knowledge-converter:local python -m unittest discover -t . -s converter/tests
 
-# Python 单元测试：借用应用镜像里的依赖，测试代码从仓库挂载进去。
-docker run --rm --entrypoint python -v "${PWD}:/src" -w /src super-knowledge-app:local -m unittest discover -t . -s servicekit/tests
-docker run --rm --entrypoint python -v "${PWD}:/src" -w /src super-knowledge-app:local -m unittest discover -t . -s docreader/tests
-docker run --rm --entrypoint python -v "${PWD}:/src" -w /src super-knowledge-app:local -m unittest discover -t . -s converter/tests
+@'
+FROM super-knowledge-docreader:local
+COPY --from=golang:1.25.5 /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH GOPATH=/go GOTOOLCHAIN=local
+USER root
+'@ | docker build -t super-knowledge-tests -
 
-# Go 单元测试。需要数据库和 Redis 的集成测试在没有设置地址时跳过。
-docker run --rm -v sk-go-mod:/go/pkg/mod -v sk-go-build:/root/.cache/go-build -v "${PWD}:/src" -w /src -e GOPROXY=https://goproxy.cn,direct golang:1.25.5 go test ./...
+docker run --rm --network super-knowledge_default `
+  -v sk-go-mod:/go/pkg/mod -v sk-go-build:/root/.cache/go-build -v "${PWD}:/src" -w /src `
+  -e GOPROXY=https://goproxy.cn,direct -e SK_TEST_PYTHON=python `
+  -e 'SK_TEST_DATABASE_URL=postgres://postgres:super-knowledge-local@postgres:5432/super_knowledge?sslmode=disable&pool_max_conns=20' `
+  -e SK_TEST_REDIS_URL=redis://redis:6379/2 -e SK_TEST_QUEUE_REDIS_URL=redis://redis:6379/3 `
+  super-knowledge-tests sh -ec 'go vet ./... && go test -count=1 ./...'
 ```
 
-在 Git Bash 里执行时先设置 `MSYS_NO_PATHCONV=1`，否则 Git Bash 会改写挂载参数里的路径。集成测试也可以接到 Compose 的网络上跑，此时数据库地址写 `postgres:5432`、Redis 地址写 `redis:6379`，容器同时需要 Go 和 Python，做法见[任务队列重构交接说明](../docs/任务队列重构交接说明.md)。
+故障恢复用例会退出一个实际 worker 进程并等待 asynq 回收租约。测试覆盖漏投、任务所在 Redis 队列的数据丢失和 worker 崩溃。如果用 `docker compose -p` 指定项目名，Docker 网络也使用对应项目名。在 Git Bash 中先设置 `MSYS_NO_PATHCONV=1`，以保留容器挂载路径。
 
 ## 代码分层
 
@@ -118,7 +138,9 @@ docker run --rm -v sk-go-mod:/go/pkg/mod -v sk-go-build:/root/.cache/go-build -v
 | `internal/pybridge` | 两个 Python 服务的访问层：走 HTTP 或启动子进程，统一处理错误码和协议版本。不含文档相关的逻辑。 |
 | `internal/docreader`、`internal/converter` | 解析和转换的 Go 客户端，把两个 Python 包的结果翻译成知识库的类型。 |
 | `docreader/`、`converter/`、`servicekit/`（Python） | 解析包、转换包，以及两者共用的 HTTP 底座。同一个包既能作为常驻服务启动，也能被一次性调用。 |
-| `internal/worker`、`internal/httpapp` | 调度运行和摘要任务，提供 HTTP、SSE 和页面。各自通过接口调用用例。 |
+| `internal/jobs` | PostgreSQL 任务账本、asynq 投递、补投、对账、执行租约和死信。 |
+| `internal/ingestion`、`internal/worker` | 分别处理文档入库和对话、摘要任务。 |
+| `internal/httpapp` | HTTP API、SSE 和页面。 |
 | `internal/corpus`、`internal/demo` | 导入测试语料和提供本地测试模型。真实模型使用相同的调用协议。 |
 
 ## 模型与部署配置
@@ -129,7 +151,7 @@ docker run --rm -v sk-go-mod:/go/pkg/mod -v sk-go-build:/root/.cache/go-build -v
 go run ./cmd/super-knowledge serve -config ./config/application.yaml
 ```
 
-访问令牌和模型 API 密钥通过环境变量注入。使用 Compose 时，可通过宿主机环境或本地 `.env` 设置下表中的模型参数。修改环境变量后运行 `docker compose up -d app`，让容器读取更新后的配置。模型名称也只能用环境变量设置：Compose 容器里这些变量恒存在，空值会覆盖配置文件中的 `models.*.name`。模型名称为空时使用本地测试聊天与向量模型，普通图片保留原图和题注。
+访问令牌和模型 API 密钥通过环境变量注入。使用 Compose 时，可通过宿主机环境或本地 `.env` 设置下表中的模型参数。修改后运行 `docker compose up -d api worker`。Compose 中的模型环境变量为空时会覆盖 YAML 中的模型名称，此时聊天和向量使用本地测试模型，普通图片保留原图和题注。
 
 
 默认运行用可重复的本地测试模型和确定性的 1024 维向量生成器。模型根据实际工具结果组装示例回答，数据库、切块、召回、补读、引用和流式接口走同一套实现。测试向量使用示例语料的同义表达和文本特征，供链路验证。
@@ -142,7 +164,9 @@ go run ./cmd/super-knowledge serve -config ./config/application.yaml
 | `SK_EMBEDDING_BASE_URL`、`SK_EMBEDDING_API_KEY` | Embedding 接口独立配置，可沿用聊天模型的地址和密钥。 |
 | `SK_VISION_MODEL`、`SK_VISION_BASE_URL`、`SK_VISION_API_KEY` | 普通图片描述使用的 OpenAI 兼容视觉模型、接口地址和密钥。 |
 | `SK_CONTEXT_TOKENS`、`SK_OUTPUT_TOKENS` | 按模型能力配置窗口和输出上限。默认分别为 128,000 和 4,096。 |
-| `SK_DATABASE_URL`、`SK_REDIS_URL` | 覆盖 Compose 提供的本地连接地址。 |
+| `SK_DATABASE_URL`、`SK_REDIS_URL` | 直接运行 Go 服务时的 PostgreSQL 和历史缓存地址。Compose 的数据库连接池用 `SK_DATABASE_POOL_MAX_CONNS` 调整，默认每个进程 20 条。 |
+| `SK_QUEUE_REDIS_URL` | asynq 的 Redis 地址。为空时 Go 使用 `SK_REDIS_URL`，Compose 默认使用 1 号库。 |
+| `SK_ADMIN_TOKEN` | 队列管理接口的独立 Bearer 令牌。留空时管理接口拒绝请求。 |
 | `SK_TENANT`、`SK_ACTOR`、`SK_AGENT` | 服务实例绑定的租户、调用者和 Agent。 |
 | `SK_ALLOWED_LIBRARIES` | 授权知识库 ID，逗号分隔。默认 `finance,product,operations`。 |
 | `SK_ADDR`、`SK_API_TOKEN` | 监听地址和访问令牌。默认只监听 `127.0.0.1:8090`，绑定非回环地址时要求令牌。 |
@@ -162,18 +186,18 @@ go run ./cmd/super-knowledge serve -config ./config/application.yaml
 | `SK_CHAT_MODEL` | `qwen4-max` | 最新旗舰。它默认开启思考，配置文件用 `models.chat.extra_body` 的 `enable_thinking: false` 关闭，避免每次请求等待过久，也避免思考内容占用输出上限。 |
 | `SK_EMBEDDING_MODEL` | `qwen3.7-text-embedding` | 使用 1024 维，单次请求最多 10 条。 |
 | `SK_VISION_MODEL` | `qwen3-vl-plus` | Word 图片描述，默认不思考，支持图片加 JSON 输出。 |
-| PDF 视觉识别 | `qwen4-max` | 模型名在代码中固定，随 `SK_VISION_BASE_URL` 一起启用。 |
+| PDF 视觉识别 | `SK_VISION_MODEL` | 与 Word 图片使用同一视觉模型配置。 |
 
 三个接口地址在华北2（北京）都填 `https://dashscope.aliyuncs.com/compatible-mode/v1`，使用业务空间专属域名或其他地域时换成对应地址。`models.vision.extra_body` 作用于 Word 图片描述和 PDF 识别。
 
-超时默认值按真实模型的延迟设置：单次运行 `worker.run_timeout` 为 180 秒，聊天和视觉请求各 120 秒，摘要 60 秒，工具调用 10 秒。解析一份 Word 文档 `knowledge.word_parse_timeout` 为 105 秒，全部图片描述另有 90 秒总预算（`knowledge.word_image_budget`）；解析一份 Excel 为 45 秒（`knowledge.excel_parse_timeout`）。
+任务配置位于 `queues.tasks`。对话任务默认 180 秒，摘要任务 60 秒，文档入库 10 分钟，格式转换 7 分钟。聊天和视觉请求各 120 秒，工具调用 10 秒，Word 解析 105 秒、图片描述总预算 90 秒，Excel 解析 45 秒。
 
 向量维度是 1024。从 384 维的旧版本升级时，服务首次启动会清空已有向量并把列改为 1024 维，关键词检索不受影响。重新执行 `seed`（Markdown 语料）或重新上传 Excel 会重新写入向量；内容和图片描述结果都没变的 Word，以及内容未变的 PDF，不会重建向量，需要导入到新的知识库或租户。
 
-## PDF 导入
+## 入库状态与队列运维
 
-在首页「导入 PDF」选择目标知识库和文件，或向 `POST /api/knowledge-bases/{library}/pdfs` 提交 multipart 字段 `file`。返回的 `document` 用于查询 `GET /api/knowledge-bases/{library}/pdfs/{document}` 和下载同路径下的 `/original`。每份文件上限 32 MiB，支持未加密 PDF。
+Word、Excel 和 PDF 上传保存到 PostgreSQL 后返回 HTTP 202，JSON 包含入库任务 `id` 和 `state`。使用 `GET /api/knowledge-bases/{library}/ingestions/{id}` 查询状态，提交 `POST /api/knowledge-bases/{library}/ingestions/{id}/retry` 重试，或提交 `POST /api/knowledge-bases/{library}/ingestions/{id}/cancel` 取消。页面每 1.5 秒刷新状态，显示结果摘要、错误和重试按钮。`seed` 会等待所有入库完成。
 
-固定解析器 `page-layout` 按页处理文字、表格和图片。正文目标块长 512 字符、重叠 80 字符。原件、图片和后台任务保存在 PostgreSQL 中。状态包含待解析页、待视觉识别图片、已完成任务、失败任务和已索引片段数。重新上传相同内容可以重试失败任务，同一知识库内相同文件名的新内容作为新版本发布。
+PDF 上传仍使用 `POST /api/knowledge-bases/{library}/pdfs` 和 multipart 字段 `file`，文件上限 32 MiB。原件可从 `GET /api/knowledge-bases/{library}/pdfs/{id}/original` 下载。新版本全部处理后切换索引，切换前仍可检索旧版本。部分页失败时发布成功内容，在状态中列出失败页。重试复用已完成的页面。配置 `SK_VISION_MODEL` 和对应接口后，可以重新上传此前未识别的 PDF 来补充图片识别。
 
-PDF 视觉识别固定请求 `qwen4-max`。配置兼容 Chat Completions 的 `SK_VISION_BASE_URL` 及其所需的 `SK_VISION_API_KEY` 后重启服务，待识别任务会继续处理。留空服务地址时仅进行本地 PDF 解析，原件与待识别页面会保留。`SK_VISION_MODEL` 用于既有图片描述功能，PDF 请求使用固定模型名。每页请求受 `models.vision.timeout` 限制，默认 120 秒；`models.vision.extra_body` 同样作用于这些请求。
+通过独立的 `SK_ADMIN_TOKEN` 调用 `GET /api/admin/queues` 可查看待处理任务、运行中任务、最久等待时间和账本汇总。用 `GET /api/admin/jobs?state=dead` 查看死信，向 `POST /api/admin/jobs/{id}/retry` 提交重试。任务 ID 可关联 worker 日志和 PostgreSQL 的 `sk_jobs`。Redis 恢复连接后，worker 会补投账本中的未完成任务。

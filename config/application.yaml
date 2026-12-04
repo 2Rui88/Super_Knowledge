@@ -13,7 +13,7 @@ http:
   stream_heartbeat: 10s
 
 database:
-  url: postgres://postgres:super-knowledge-local@127.0.0.1:5447/super_knowledge?sslmode=disable
+  url: postgres://postgres:super-knowledge-local@127.0.0.1:5447/super_knowledge?sslmode=disable&pool_max_conns=20
   setup_timeout: 20s
 
 redis:
@@ -70,15 +70,6 @@ agent:
   tool_timeout: 10s
   tool_output_runes: 24000
 
-worker:
-  concurrency: 4
-  poll_interval: 150ms
-  maintenance_interval: 2s
-  run_timeout: 180s
-  stale_grace: 20s
-  summary_timeout: 60s
-  persist_timeout: 5s
-
 knowledge:
   default_limit: 10
   matches: 30
@@ -112,3 +103,28 @@ memory:
   summary_tokens: 2000
   summary_input_tokens: 12000
   summary_threshold: 20
+
+queues:
+  redis_url: ""
+  delivery_interval: 3s
+  reconcile_interval: 1m
+  operation_timeout: 15s
+  shutdown_timeout: 8s
+  lease_duration: 25s
+  heartbeat_interval: 5s
+  retry_base: 15s
+  retry_max: 5m
+  batch_size: 250
+  pools:
+    chat: {concurrency: 4, queues: {chat: 1}}
+    parse: {concurrency: 3, queues: {ingest: 1, pdf: 1}}
+    vision: {concurrency: 2, queues: {vision: 1}}
+    convert: {concurrency: 2, queues: {convert: 1}}
+    maintenance: {concurrency: 1, queues: {maintenance: 1}}
+  tasks:
+    agent.run: {queue: chat, timeout: 180s, retries: 0}
+    doc.ingest: {queue: ingest, timeout: 10m, retries: 3}
+    pdf.page: {queue: pdf, timeout: 4m, retries: 3}
+    pdf.vision: {queue: vision, timeout: 4m, retries: 3}
+    doc.convert: {queue: convert, timeout: 7m, retries: 2}
+    summary.refresh: {queue: maintenance, timeout: 60s, retries: 2}

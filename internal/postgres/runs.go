@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"superknowledge/internal/kb"
 	"superknowledge/internal/run"
@@ -13,12 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (s Runs) Start(ctx context.Context, key run.Key, requestID, question string, scope kb.Scope) (run.Run, bool, error) {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return run.Run{}, false, err
-	}
-	defer tx.Rollback(ctx)
+func (s Runs) StartTx(ctx context.Context, tx pgx.Tx, key run.Key, requestID, question string, scope kb.Scope) (run.Run, bool, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO sk_sessions (tenant,actor,agent,session)
 		VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, keyArgs(key)...); err != nil {
 		return run.Run{}, false, err
@@ -32,7 +26,7 @@ func (s Runs) Start(ctx context.Context, key run.Key, requestID, question string
 	prior, err := scanRun(tx.QueryRow(ctx, `SELECT `+columns+` FROM sk_runs
 		WHERE tenant=$1 AND actor=$2 AND agent=$3 AND session=$4 AND request_id=$5`, args...))
 	if err == nil {
-		return prior, false, tx.Commit(ctx)
+		return prior, false, nil
 	}
 	if !errors.Is(err, run.ErrNotFound) {
 		return run.Run{}, false, err
@@ -51,17 +45,20 @@ func (s Runs) Start(ctx context.Context, key run.Key, requestID, question string
 	if err != nil {
 		return run.Run{}, false, err
 	}
-	return r, true, tx.Commit(ctx)
+	return r, true, nil
 }
 
 func (s Runs) Get(ctx context.Context, id, tenant, actor, agent string) (run.Run, error) {
 	return scanRun(s.Pool.QueryRow(ctx, "SELECT "+columns+" FROM sk_runs WHERE id=$1 AND tenant=$2 AND actor=$3 AND agent=$4", id, tenant, actor, agent))
 }
 
-func (s Runs) Claim(ctx context.Context, principal run.Key) (run.Run, error) {
-	return scanRun(s.Pool.QueryRow(ctx, `UPDATE sk_runs SET status='running',started_at=now() WHERE id=(
-		SELECT id FROM sk_runs WHERE status='queued' AND tenant=$1 AND actor=$2 AND agent=$3 ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING `+columns, principal.Tenant, principal.Actor, principal.Agent))
+func (s Runs) ClaimJob(ctx context.Context, id string) (run.Run, error) {
+	return scanRun(s.Pool.QueryRow(ctx, `UPDATE sk_runs SET status='running',started_at=now()
+  WHERE id=$1 AND status='queued' RETURNING `+columns, id))
+}
+
+func (s Runs) FindJob(ctx context.Context, tx pgx.Tx, id string) (run.Run, error) {
+	return scanRun(tx.QueryRow(ctx, "SELECT "+columns+" FROM sk_runs WHERE id=$1", id))
 }
 
 func (s Runs) RecordStep(ctx context.Context, id string, step run.Step) error {
@@ -140,12 +137,8 @@ func (s Runs) Events(ctx context.Context, id string, after int64) ([]run.Event, 
 	return events, rows.Err()
 }
 
-func (s Runs) Finish(ctx context.Context, r run.Run, outcome run.Outcome) ([]run.Record, error) {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
+func (s Runs) FinishTx(ctx context.Context, tx pgx.Tx, r run.Run, outcome run.Outcome) ([]run.Record, error) {
+	var err error
 	var seq int64
 	err = tx.QueryRow(ctx, `UPDATE sk_runs SET status=$2,answer=CASE WHEN $2 IN ('stopped','failed') AND $3='' THEN answer ELSE $3 END,
 		reason=$4,usage=$5,finished_at=now(),event_sequence=event_sequence+1
@@ -183,25 +176,7 @@ func (s Runs) Finish(ctx context.Context, r run.Run, outcome run.Outcome) ([]run
 	if _, err := tx.Exec(ctx, "INSERT INTO sk_events VALUES ($1,$2,$3,$4)", r.ID, seq, kind, payload); err != nil {
 		return nil, err
 	}
-	return stored, tx.Commit(ctx)
-}
-
-func (s Runs) Stale(ctx context.Context, principal run.Key, age time.Duration) ([]run.Run, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+columns+` FROM sk_runs WHERE status='running' AND tenant=$2 AND actor=$3 AND agent=$4
-		AND started_at < now() - $1*interval '1 second' ORDER BY started_at LIMIT 20`, int(age.Seconds()), principal.Tenant, principal.Actor, principal.Agent)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var runs []run.Run
-	for rows.Next() {
-		r, err := scanRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		runs = append(runs, r)
-	}
-	return runs, rows.Err()
+	return stored, nil
 }
 
 func (s Runs) Citation(ctx context.Context, id, tenant, actor, agent string) (run.CitationRecord, error) {

@@ -54,97 +54,122 @@ token.addEventListener("change", () => {
   libraries();
 });
 
-element("workbook-upload").addEventListener("submit", async (event) => {
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const libraryPath = (library) => "/api/knowledge-bases/" + encodeURIComponent(library);
+const terminalIngestion = new Set(["done", "failed", "dead", "cancelled"]);
+
+async function monitorIngestion(library, job, status, button) {
+  const base = libraryPath(library) + "/ingestions/";
+  while (!terminalIngestion.has(job.state)) {
+    if (job.state === "retry") {
+      const next = job.next_attempt_at ? "，下次尝试 " + new Date(job.next_attempt_at).toLocaleTimeString() : "";
+      status.textContent = "重试中" + next;
+    } else if (job.pdf?.pages) {
+      status.textContent = "共 " + job.pdf.pages + " 页，待解析 " + job.pdf.pending + " 页，待识别 " + job.pdf.waiting_vision + " 张图片。";
+      if (job.pdf.retrying) {
+        const next = job.pdf.next_attempt_at ? "，下次尝试 " + new Date(job.pdf.next_attempt_at).toLocaleTimeString() : "";
+        status.append(job.pdf.retrying + " 个任务重试中" + next + "。");
+      }
+    } else if (job.kind === "doc.convert" && job.state !== "waiting") {
+      status.textContent = "等待转换或转换中…";
+    } else {
+      status.textContent = job.state === "queued" ? "等待处理…" : "正在解析并建立索引…";
+    }
+    await delay(1500);
+    job = await (await request(base + encodeURIComponent(job.id))).json();
+  }
+  const failedPages = job.pdf?.failed_pages || [];
+  if (job.state === "done") {
+    status.textContent = "已导入 " + (job.pdf?.chunks ?? job.result?.chunks ?? 0) + " 个检索块。";
+    if (failedPages.length) status.append("有 " + failedPages.length + " 页处理失败（" + failedPages.join("、") + "）。");
+    if (job.pdf && !job.pdf.vision_enabled) status.append("未启用图片识别。");
+    if (job.result?.word?.warnings?.length) status.append(" " + job.result.word.warnings.slice(0, 4).join("；"));
+  } else {
+    status.textContent = job.error || (job.state === "cancelled" ? "任务已取消。" : "入库失败。");
+  }
+  if (job.state !== "done" || failedPages.length) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = failedPages.length ? "重试失败页" : "重试";
+    retry.onclick = async () => {
+      button.disabled = retry.disabled = true;
+      try {
+        const next = await (await request(base + encodeURIComponent(job.id) + "/retry", { method: "POST" })).json();
+        await monitorIngestion(library, next, status, button);
+      } catch (error) {
+        status.textContent = error.message + " ";
+        status.append(retry);
+        retry.disabled = false;
+      } finally {
+        button.disabled = false;
+      }
+    };
+    status.append(" ", retry);
+  }
+}
+
+async function uploadDocument(prefix, route, event) {
   event.preventDefault();
-  const file = element("workbook-file").files[0];
-  const library = element("workbook-library").value;
+  const file = element(prefix + "-file").files[0];
+  const library = element(prefix + "-library").value;
   if (!file || !library) return;
-  const button = element("workbook-submit");
-  const status = element("workbook-status");
+  const button = element(prefix + "-submit");
+  const status = element(prefix + "-status");
   button.disabled = true;
-  status.textContent = "正在解析并建立索引…";
+  status.textContent = "正在上传…";
   try {
     const filename = new TextEncoder().encode(file.name.normalize("NFC"));
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", filename));
-    const id = "excel-" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const hash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+    const id = (prefix === "workbook" ? "excel" : "word") + "-" + hash;
     const form = new FormData();
     form.append("file", file);
-    form.append("header_row", element("workbook-header").value);
-    const response = await request("/api/knowledge-bases/" + encodeURIComponent(library) + "/workbooks/" + id,
-      { method: "PUT", body: form });
-    const result = await response.json();
-    status.textContent = "已导入 " + result.chunks + " 个检索块。";
+    if (prefix === "workbook") form.append("header_row", element("workbook-header").value);
+    const response = await request(libraryPath(library) + "/" + route + "/" + id, { method: "PUT", body: form });
+    await monitorIngestion(library, await response.json(), status, button);
   } catch (error) {
     status.textContent = error.message;
   } finally {
     button.disabled = false;
   }
-});
+}
 
-element("word-upload").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const file = element("word-file").files[0];
-  const library = element("word-library").value;
-  if (!file || !library) return;
-  const button = element("word-submit");
-  const status = element("word-status");
-  button.disabled = true;
-  status.textContent = "正在解析并建立索引…";
-  try {
-    const name = new TextEncoder().encode(file.name.normalize("NFC"));
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", name));
-    const id = "word-" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-    const form = new FormData();
-    form.append("file", file);
-    const response = await request("/api/knowledge-bases/" + encodeURIComponent(library) + "/word/" + id,
-      { method: "PUT", body: form });
-    const result = await response.json();
-    status.textContent = "已导入 " + result.chunks + " 个检索块。" +
-      (result.word?.warnings?.length ? " " + result.word.warnings.slice(0, 4).join("；") : "");
-  } catch (error) {
-    status.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-});
-
-let pdfMonitor = 0;
+element("workbook-upload").addEventListener("submit", event => uploadDocument("workbook", "workbooks", event));
+element("word-upload").addEventListener("submit", event => uploadDocument("word", "word", event));
 element("pdf-upload").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const ticket = ++pdfMonitor;
+  const file = element("pdf-file").files[0];
+  const library = element("pdf-library").value;
+  if (!file || !library) return;
+  const button = event.currentTarget.querySelector('button[type="submit"]');
   const status = element("pdf-status");
-  const path = "/api/knowledge-bases/" + encodeURIComponent(element("pdf-library").value) + "/pdfs";
+  const path = libraryPath(library) + "/pdfs";
   const form = new FormData();
-  form.append("file", element("pdf-file").files[0]);
+  form.append("file", file);
   const open = element("pdf-open");
   open.hidden = true;
+  button.disabled = true;
   status.textContent = "正在上传…";
   try {
-    const queued = await (await request(path, {method:"POST", body:form})).json();
-    if (ticket !== pdfMonitor) return;
+    const job = await (await request(path, { method: "POST", body: form })).json();
     open.hidden = false;
     open.onclick = async () => {
       const tab = window.open("about:blank");
       if (!tab) return;
       tab.opener = null;
       try {
-        const response = await request(path + "/" + queued.document + "/original");
+        const response = await request(path + "/" + encodeURIComponent(job.id) + "/original");
         const url = URL.createObjectURL(await response.blob());
         tab.location.replace(url);
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       } catch (error) { tab.close(); status.textContent = error.message; }
     };
-    while (ticket === pdfMonitor) {
-      const {status:job, vision_enabled:enabled} = await (await request(path + "/" + queued.document)).json();
-      if (ticket !== pdfMonitor) return;
-      status.textContent = "可检索片段 " + job.chunks + "，待解析页面 " + job.pending +
-        "，待识别图片 " + job.waiting_vision + "，失败任务 " + job.failed +
-        (job.error ? "。" + job.error + "。重新上传同一文件可重试。" : "");
-      if (!job.pending && job.waiting_vision && !enabled) status.textContent += "。等待配置视觉服务。";
-      if (!job.pending && (!job.waiting_vision || !enabled)) break;
-      await new Promise(resolve => setTimeout(resolve, 1500));
-    }
-  } catch (error) { if (ticket === pdfMonitor) status.textContent = error.message; }
+    await monitorIngestion(library, job, status, button);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 });
 
 let sourceImageURL = null;

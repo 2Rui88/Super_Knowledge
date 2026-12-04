@@ -103,7 +103,7 @@ func TestWordUploadSearchAndCitation(t *testing.T) {
 		}}}, nil
 	})
 	app := e.appWithModel(t, true, chat)
-	upload := func(original []byte, want int) kb.IngestResult {
+	upload := func(original []byte, want string) kb.IngestResult {
 		t.Helper()
 		var buffer bytes.Buffer
 		form := multipart.NewWriter(&buffer)
@@ -128,15 +128,11 @@ func TestWordUploadSearchAndCitation(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer res.Body.Close()
-		if res.StatusCode != want {
+		if res.StatusCode != http.StatusAccepted {
 			body, _ := io.ReadAll(res.Body)
 			t.Fatalf("upload %d: %s", res.StatusCode, body)
 		}
-		var out kb.IngestResult
-		if want == 200 {
-			readJSON(t, res.Body, &out)
-		}
-		return out
+		return waitIngest(t, e.ctx, app.URL, "product", res.Body, want)
 	}
 	original := wordFixture(t, e.ctx, "200")
 	if _, err := e.knowledge.WordParser.ParseWord(e.ctx, kb.WordFile{Filename: "sample.docx", Content: original}, 512); err != nil {
@@ -149,14 +145,14 @@ func TestWordUploadSearchAndCitation(t *testing.T) {
 	if err != nil || without.Word == nil || len(without.Word.Warnings) != 1 {
 		t.Fatalf("Word without vision must still publish its text and tables: %+v %v", without, err)
 	}
-	first := upload(original, 200)
+	first := upload(original, "done")
 	if first.Version == without.Version {
 		t.Fatal("enriching the original image must publish a new index version")
 	}
 	if first.Chunks < 5 || first.Word == nil || len(first.Word.Warnings) != 0 {
 		t.Fatalf("word report: %+v", first)
 	}
-	if repeat := upload(original, 200); repeat.Version != first.Version || repeat.Chunks != first.Chunks {
+	if repeat := upload(original, "done"); repeat.Version != first.Version || repeat.Chunks != first.Chunks {
 		t.Fatalf("repeat: %+v", repeat)
 	}
 	scope := kb.Scope{Tenant: e.principal.Tenant, Libraries: []string{"product"}}
@@ -201,8 +197,8 @@ func TestWordUploadSearchAndCitation(t *testing.T) {
 	if err != nil || status != 200 || http.DetectContentType(png) != "image/png" {
 		t.Fatalf("image response %d %v", status, err)
 	}
-	upload([]byte("not a Word file"), 422)
-	newVersion := upload(wordFixture(t, e.ctx, "220"), 200)
+	upload([]byte("not a Word file"), "failed")
+	newVersion := upload(wordFixture(t, e.ctx, "220"), "done")
 	if newVersion.Version == first.Version {
 		t.Fatal("new bytes should publish a new version")
 	}
