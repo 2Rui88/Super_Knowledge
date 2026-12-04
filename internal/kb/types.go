@@ -4,17 +4,27 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 )
 
 const (
-	Dimensions = 384
+	Dimensions = 1024
 )
 
 var (
 	ErrForbidden = errors.New("knowledge source is unavailable in the authorized scope")
 	ErrNoIndexes = errors.New("authorized scope has no searchable indexes")
 	ErrSearch    = errors.New("all retrieval branches failed")
+	// ErrParserMissing means no document parser was given to the service.
+	ErrParserMissing = errors.New("document parser is not configured")
 )
+
+// Invalid reports an error that handling the same document again can never fix: the file is
+// unreadable, or the library cannot hold it. Everything else may succeed on a retry.
+func Invalid(err error) bool {
+	return errors.Is(err, ErrInvalidWord) || errors.Is(err, ErrInvalidPDF) || errors.Is(err, ErrInvalidWorkbook) ||
+		errors.Is(err, ErrWorkbookIndexes) || errors.Is(err, ErrForbidden)
+}
 
 type Embedder interface {
 	ID() string
@@ -27,6 +37,7 @@ type Service struct {
 	Settings        Settings
 	DocReader       WorkbookParser
 	WordParser      WordParser
+	WordConverter   WordConverter
 	FigureDescriber FigureDescriber
 	FlowSink        FlowSink
 }
@@ -147,21 +158,27 @@ type Branch struct {
 }
 
 type Settings struct {
-	DefaultLimit     int     `yaml:"default_limit"`
-	Matches          int     `yaml:"matches"`
-	RecallMultiplier int     `yaml:"recall_multiplier"`
-	RecallLimit      int     `yaml:"recall_limit"`
-	GroupConcurrency int     `yaml:"group_concurrency"`
-	VectorThreshold  float64 `yaml:"vector_threshold"`
-	RRFConstant      float64 `yaml:"rrf_constant"`
-	VectorWeight     float64 `yaml:"vector_weight"`
-	KeywordWeight    float64 `yaml:"keyword_weight"`
-	MMRLambda        float64 `yaml:"mmr_lambda"`
-	ChunkRunes       int     `yaml:"chunk_runes"`
-	EmbeddingBatch   int     `yaml:"embedding_batch"`
-	WordChunkRunes   int     `yaml:"word_chunk_runes"`
-	WordOverlapRunes int     `yaml:"word_overlap_runes"`
-	WordIndexRunes   int     `yaml:"word_index_runes"`
+	DefaultLimit     int           `yaml:"default_limit"`
+	Matches          int           `yaml:"matches"`
+	RecallMultiplier int           `yaml:"recall_multiplier"`
+	RecallLimit      int           `yaml:"recall_limit"`
+	GroupConcurrency int           `yaml:"group_concurrency"`
+	VectorThreshold  float64       `yaml:"vector_threshold"`
+	RRFConstant      float64       `yaml:"rrf_constant"`
+	VectorWeight     float64       `yaml:"vector_weight"`
+	KeywordWeight    float64       `yaml:"keyword_weight"`
+	MMRLambda        float64       `yaml:"mmr_lambda"`
+	ChunkRunes       int           `yaml:"chunk_runes"`
+	EmbeddingBatch   int           `yaml:"embedding_batch"`
+	WordChunkRunes   int           `yaml:"word_chunk_runes"`
+	WordOverlapRunes int           `yaml:"word_overlap_runes"`
+	WordIndexRunes   int           `yaml:"word_index_runes"`
+	WordImageTimeout time.Duration `yaml:"word_image_timeout"`
+	WordParseTimeout time.Duration `yaml:"word_parse_timeout"`
+	WordImageBudget  time.Duration `yaml:"word_image_budget"`
+	WordMaxImages    int           `yaml:"word_max_images"`
+	WordTableTimeout time.Duration `yaml:"word_table_timeout"`
+	ExcelParseTimeout time.Duration `yaml:"excel_parse_timeout"`
 }
 
 type Candidate struct {

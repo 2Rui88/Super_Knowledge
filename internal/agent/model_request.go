@@ -87,12 +87,16 @@ func (s *execution) call(ctx context.Context, purpose, instruction string, data 
 			return model.Response{}, err
 		}
 		var pending strings.Builder
+		var stream citationStream
 		flush := func() error {
 			if pending.Len() == 0 {
 				return nil
 			}
-			text := pending.String()
+			text := stream.push(pending.String())
 			pending.Reset()
+			if text == "" {
+				return nil
+			}
 			return s.emit(ctx, "answer_delta", map[string]string{"text": text})
 		}
 		onDelta := func(text string) error {
@@ -120,6 +124,11 @@ func (s *execution) call(ctx context.Context, purpose, instruction string, data 
 		s.usage.Add(usage)
 		if err == nil {
 			err = flush()
+			if err == nil {
+				if text := stream.rest(); text != "" {
+					err = s.emit(ctx, "answer_delta", map[string]string{"text": text})
+				}
+			}
 		}
 		if purpose != "agent" {
 			return reply, err

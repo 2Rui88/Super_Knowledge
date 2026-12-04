@@ -6,16 +6,11 @@ import re
 
 import pymupdf
 
+from .. import protocols
 
-def preview(content, location):
-    with pymupdf.open(stream=content, filetype="pdf") as doc:
-        page = doc[location["page"] - 1]
-        area = pymupdf.Rect(location["box"])
-        if not area.is_empty:
-            page.draw_rect(area, color=(1, 0.55, 0), fill=(1, 0.8, 0),
-                           fill_opacity=0.18, width=1.5, overlay=True)
-        scale = min(2, 1800 / max(page.rect.width, page.rect.height, 1))
-        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("jpeg")
+PROTOCOL = protocols.PDF_PAGES
+MAX_PAGES = 5000
+MAX_ASSETS = 64
 
 
 def render_region(page, box):
@@ -112,34 +107,64 @@ def reading_order(blocks, frame):
     return ordered
 
 
-def parse_page(content, number):
-    with pymupdf.open(stream=content, filetype="pdf") as doc:
-        if doc.needs_pass or not 1 <= number <= len(doc) <= 5000:
+def open_pdf(content):
+    """Opened document for repeated page reads; rejects encrypted files and oversized page counts.
+
+    The caller owns the returned document and must close it.
+    """
+    doc = pymupdf.open(stream=content, filetype="pdf")
+    try:
+        if doc.needs_pass or not 1 <= len(doc) <= MAX_PAGES:
             raise ValueError("unsupported encrypted PDF or page range")
-        page = doc[number - 1]
-        page.set_rotation(0)
-        frame = page.rect
-        images = []
-        for item in page.get_image_info():
-            box = pymupdf.Rect(item["bbox"]) & frame
-            if box.get_area() >= frame.get_area() * 0.01 and box not in images:
-                images.append(box)
-        text = page.get_text("text", sort=True)
-        coverage = sum(box.get_area() for box in images) / max(frame.get_area(), 1)
-        scan = coverage >= 0.5 or (len(text.strip()) < 10 and coverage > 0.1)
-        # Outline-only scans and diagrams may have neither a text nor an image object.
-        if not text.strip() and not images and page.get_drawings():
-            scan = True
-        assets = [frame] if scan else images
-        if len(assets) > 64:
-            raise ValueError("too many image regions on one page")
-        blocks = []
-        if not scan:
-            tables = page.find_tables().tables
-            excluded = [pymupdf.Rect(t.bbox) for t in tables]
-            blocks = [table_block(t) for t in tables if t.row_count and t.col_count]
-            blocks.extend(text_blocks(page, excluded))
-            blocks = reading_order(blocks, frame)
-        return {"pages": len(doc), "blocks": blocks, "assets": [
-            {"kind":"scan" if scan else "image","box":list(box),"jpeg":render_region(page,box)}
-            for box in assets]}
+    except Exception:
+        doc.close()
+        raise
+    return doc
+
+
+def page_payload(doc, number):
+    """One page of an opened document as the wire payload."""
+    if not 1 <= number <= len(doc):
+        raise ValueError("page %d is outside the document" % number)
+    page = doc[number - 1]
+    page.set_rotation(0)
+    frame = page.rect
+    images = []
+    for item in page.get_image_info():
+        box = pymupdf.Rect(item["bbox"]) & frame
+        if box.get_area() >= frame.get_area() * 0.01 and box not in images:
+            images.append(box)
+    text = page.get_text("text", sort=True)
+    coverage = sum(box.get_area() for box in images) / max(frame.get_area(), 1)
+    scan = coverage >= 0.5 or (len(text.strip()) < 10 and coverage > 0.1)
+    # Outline-only scans and diagrams may have neither a text nor an image object.
+    if not text.strip() and not images and page.get_drawings():
+        scan = True
+    assets = [frame] if scan else images
+    if len(assets) > MAX_ASSETS:
+        raise ValueError("too many image regions on one page")
+    blocks = []
+    if not scan:
+        tables = page.find_tables().tables
+        excluded = [pymupdf.Rect(t.bbox) for t in tables]
+        blocks = [table_block(t) for t in tables if t.row_count and t.col_count]
+        blocks.extend(text_blocks(page, excluded))
+        blocks = reading_order(blocks, frame)
+    return {"version": PROTOCOL, "pages": len(doc), "blocks": blocks, "assets": [
+        {"kind": "scan" if scan else "image", "box": list(box), "jpeg": render_region(page, box)}
+        for box in assets]}
+
+
+def render_preview(content, location):
+    """JPEG of one page with a region highlighted.
+
+    The highlight is drawn onto a private copy of the file, so a cached document is never modified.
+    """
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        page = doc[location["page"] - 1]
+        area = pymupdf.Rect(location["box"])
+        if not area.is_empty:
+            page.draw_rect(area, color=(1, 0.55, 0), fill=(1, 0.8, 0),
+                           fill_opacity=0.18, width=1.5, overlay=True)
+        scale = min(2, 1800 / max(page.rect.width, page.rect.height, 1))
+        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("jpeg")

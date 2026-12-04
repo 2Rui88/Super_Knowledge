@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"superknowledge/internal/docreader"
 	"superknowledge/internal/kb"
 )
 
@@ -24,7 +23,7 @@ func TestExcelUploadSearchAndCitation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.knowledge.DocReader = docreader.Reader{Dir: root}
+	e.knowledge.DocReader = localReader(t)
 	e.knowledge.Settings.ChunkRunes = 220 // Fit two July records per block.
 	const filename = "订单样例.xlsx"
 	original, err := os.ReadFile(filepath.Join(root, "testdata", "workbooks", filename))

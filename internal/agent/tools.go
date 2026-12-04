@@ -26,7 +26,7 @@ var toolDefinitions = []model.Tool{
 		"type":"object","properties":{
 			"id":{"type":"string","minLength":1},"context":{"type":"integer","minimum":0,"maximum":5},
 			"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100},
-			"query":{"type":"string"},"regex":{"type":"boolean"},"table":{"type":"boolean"}
+			"query":{"type":"string"},"regex":{"type":"boolean"},"table":{"type":"boolean"},"figure":{"type":"boolean"}
 		},"required":["id"],"additionalProperties":false
 	}`)}},
 }
@@ -47,6 +47,7 @@ type Evidence struct {
 	Kind       string   `json:"kind,omitempty"`
 	Table      int      `json:"table_id,omitempty"`
 	Figure     int      `json:"figure_id,omitempty"`
+	FlowNodes  []string `json:"flow_nodes,omitempty"`
 	RowRanges  [][2]int `json:"row_ranges,omitempty"`
 	Score      *float64 `json:"score,omitempty"`
 	MatchType  string   `json:"match_type,omitempty"`
@@ -161,6 +162,7 @@ type readArgs struct {
 	Query   string `json:"query"`
 	Regex   bool   `json:"regex"`
 	Table   bool   `json:"table"`
+	Figure  bool   `json:"figure"`
 }
 
 func (t *toolState) read(ctx context.Context, raw string) result {
@@ -178,7 +180,19 @@ func (t *toolState) read(ctx context.Context, raw string) result {
 	var chunks []kb.Chunk
 	var focus kb.Chunk
 	var err error
-	if args.Table {
+	if args.Table && args.Figure {
+		return result{Status: "invalid_arguments", Message: "table 和 figure 不能同时设置。"}
+	}
+	if args.Figure {
+		c, exists := t.chunks[args.ID]
+		reader, ok := t.knowledge.(interface {
+			ReadWordFigure(context.Context, kb.Scope, string) ([]kb.Chunk, error)
+		})
+		if !exists || !ok || c.Word == nil || c.Word.Figure <= 0 {
+			return result{Status: "invalid_arguments", Message: "请传入本轮证据中的图片片段 ID。"}
+		}
+		chunks, err = reader.ReadWordFigure(ctx, t.scope, c.ID)
+	} else if args.Table {
 		c, exists := t.chunks[args.ID]
 		reader, ok := t.knowledge.(interface {
 			ReadWordTable(context.Context, kb.Scope, string) ([]kb.Chunk, error)
@@ -199,7 +213,7 @@ func (t *toolState) read(ctx context.Context, raw string) result {
 		return classify(err)
 	}
 	out := result{Status: "ok"}
-	if args.Table && len(chunks) > 100 {
+	if (args.Table || args.Figure) && len(chunks) > 100 {
 		chunks = chunks[:100]
 		out.Truncated = true
 	}
@@ -239,6 +253,9 @@ func (t *toolState) add(out *result, c kb.Chunk, hit *kb.Hit, role string) bool 
 		Version: c.Version, Section: c.Section, Content: c.Body, Ordinal: c.Ordinal, StartLine: c.StartLine, EndLine: c.EndLine, Sheet: c.Sheet, Rows: c.Rows, Role: role}
 	if c.Word != nil {
 		evidence.Kind, evidence.Table, evidence.Figure, evidence.RowRanges = c.Word.Type, c.Word.Table, c.Word.Figure, c.Word.Rows
+		for _, node := range c.Word.Nodes {
+			evidence.FlowNodes = append(evidence.FlowNodes, node.Name)
+		}
 	}
 	if hit != nil {
 		evidence.Score, evidence.MatchType, evidence.Snippet = &hit.Score, hit.MatchType, hit.Snippet

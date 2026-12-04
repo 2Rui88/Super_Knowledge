@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 )
 
 const MaxWordBytes = 32 << 20
@@ -64,6 +63,8 @@ type WordUnit struct {
 	Rows     [][2]int `json:"row_ranges,omitempty"`
 	Position int      `json:"position,omitempty"`
 	Level    int      `json:"level,omitempty"`
+	// NodeSpans locate the flow node lines inside Text, offset in Unicode code points of the assembled Markdown.
+	NodeSpans []FlowNodeSpan `json:"-"`
 }
 
 type WordTextSource struct {
@@ -73,12 +74,19 @@ type WordTextSource struct {
 	WordUnit
 }
 
+// FlowNodeRef ties a chunk to one node of a rendered flow diagram.
+type FlowNodeRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type WordChunkMeta struct {
 	Type    string           `json:"type"`
 	Section []string         `json:"section_path,omitempty"`
 	Table   int              `json:"table_id,omitempty"`
 	Figure  int              `json:"figure_id,omitempty"`
 	Rows    [][2]int         `json:"row_ranges,omitempty"`
+	Nodes   []FlowNodeRef    `json:"nodes,omitempty"`
 	Sources []WordTextSource `json:"sources,omitempty"`
 }
 
@@ -107,13 +115,21 @@ type WordCell struct {
 }
 
 type WordParser interface {
-	ParseWord(context.Context, WordFile, int) (ParsedWord, []byte, error)
+	// ParseWord reads the structure of a DOCX. file.DOCX, when set, is read instead of
+	// file.Content: it holds the converted form of a legacy document.
+	ParseWord(context.Context, WordFile, int) (ParsedWord, error)
 	ParseWordTable(context.Context, []byte, int) (WordTable, error)
+}
+
+// WordConverter turns a legacy .doc into a DOCX package.
+type WordConverter interface {
+	Convert(context.Context, []byte) ([]byte, error)
 }
 
 type WordRepository interface {
 	WordSource(context.Context, Scope, Chunk) (WordFile, error)
 	WordTableChunks(context.Context, Scope, Chunk) ([]Chunk, error)
+	WordFigureChunks(context.Context, Scope, Chunk) ([]Chunk, error)
 }
 
 type FigureInput struct {
@@ -141,6 +157,15 @@ func IsWord(filename string) bool {
 	return strings.EqualFold(path.Ext(filename), ".doc") || strings.EqualFold(path.Ext(filename), ".docx")
 }
 
+// legacyWordHeader is the Office 97 container: every .doc starts with it. The format is told
+// from these bytes rather than from the file name.
+var legacyWordHeader = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
+
+// IsLegacyWord reports whether the bytes are a legacy .doc that has to be converted first.
+func IsLegacyWord(content []byte) bool {
+	return bytes.HasPrefix(content, legacyWordHeader)
+}
+
 func (f WordFile) parsedBytes() []byte {
 	if len(f.DOCX) > 0 {
 		return f.DOCX
@@ -156,13 +181,23 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 	if s.WordParser == nil {
 		return doc, ParsedWord{}, ErrWordUnavailable
 	}
-	parseCtx, cancel := context.WithTimeout(ctx, 105*time.Second)
+	if len(file.DOCX) == 0 && IsLegacyWord(file.Content) {
+		if s.WordConverter == nil {
+			return doc, ParsedWord{}, ErrWordUnavailable
+		}
+		converted, err := s.WordConverter.Convert(ctx, file.Content)
+		if err != nil {
+			return doc, ParsedWord{}, err
+		}
+		file.DOCX = converted
+	}
+	parseCtx, cancel := context.WithTimeout(ctx, s.Settings.WordParseTimeout)
 	defer cancel()
-	parsed, converted, err := s.WordParser.ParseWord(parseCtx, file, max(1, s.Settings.ChunkRunes))
+	parsed, err := s.WordParser.ParseWord(parseCtx, file, max(1, s.Settings.ChunkRunes))
 	if err != nil {
 		return doc, ParsedWord{}, err
 	}
-	file.DOCX, file.Figures, file.Warnings = converted, parsed.Figures, parsed.Warnings
+	file.Figures, file.Warnings = parsed.Figures, parsed.Warnings
 	doc.Word = &file
 	if doc.Title == "" {
 		for _, title := range []string{parsed.Title, parsed.PropertyTitle, file.Filename} {
@@ -180,7 +215,7 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 		return doc, ParsedWord{}, fmt.Errorf("%w: %v", ErrInvalidWord, err)
 	}
 	// A bounded document-level window keeps image enrichment from blocking imports indefinitely.
-	imageCtx, stopImages := context.WithTimeout(ctx, 90*time.Second)
+	imageCtx, stopImages := context.WithTimeout(ctx, s.Settings.WordImageBudget)
 	defer stopImages()
 	captions := map[int]WordFigure{}
 	var imageUnits []WordUnit
@@ -190,63 +225,84 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 		if err := ctx.Err(); err != nil {
 			return doc, ParsedWord{}, err
 		}
-		switch figure.Kind {
-		case "visio":
+		if figure.Kind == "visio" {
 			flow := extractWordFlow(pkg, *figure)
-			figure.Status = flow.Status
+			text, spans, rendered := renderWordFlow(&flow)
+			if rendered {
+				figure.Status = "structured"
+				imageUnits = append(imageUnits, WordUnit{Type: "image", Text: text, Block: figure.Block,
+					Section: figure.Section, Figure: figure.ID, Table: figure.Table, RowStart: figure.Row,
+					RowEnd: figure.Row, Position: figure.Position, Caption: figure.Caption, NodeSpans: spans})
+			} else {
+				// A diagram without one readable node name is treated like a failed parse.
+				if flow.Status == "parsed" {
+					flow.Status, flow.Reason = "failed", "no readable Visio node text"
+				}
+				figure.Status = flow.Status
+			}
 			file.Flows = append(file.Flows, flow)
-			captions[figure.CaptionBlock] = *figure
-		case "image":
+			if rendered {
+				captions[figure.CaptionBlock] = *figure
+				continue
+			}
+			// Without readable structure the preview takes the same vision fallback as plain images.
+		} else if figure.Kind != "image" {
+			continue
+		} else {
 			figure.Status = "unavailable"
-			captions[figure.CaptionBlock] = *figure
-			if s.FigureDescriber == nil || attempted >= 64 || imageCtx.Err() != nil {
-				continue
-			}
-			data, media, err := readWordImage(pkg, figure.Preview)
-			if err != nil {
-				continue
-			}
-			attempted++
-			var surrounding string
-			for _, unit := range parsed.Units {
-				if unit.Block >= figure.Block-1 && unit.Block <= figure.Block+1 && unit.Type == "text" {
-					surrounding += unit.Text + "\n"
-					if len(surrounding) >= 4000 {
-						break
-					}
+		}
+		captions[figure.CaptionBlock] = *figure
+		if s.FigureDescriber == nil || attempted >= s.Settings.WordMaxImages || imageCtx.Err() != nil {
+			continue
+		}
+		data, media, err := readWordImage(pkg, figure.Preview)
+		if err != nil {
+			continue
+		}
+		attempted++
+		var surrounding string
+		for _, unit := range parsed.Units {
+			if unit.Block >= figure.Block-1 && unit.Block <= figure.Block+1 && unit.Type == "text" {
+				surrounding += unit.Text + "\n"
+				if len(surrounding) >= 4000 {
+					break
 				}
 			}
-			figureCtx, cancel := context.WithTimeout(imageCtx, 15*time.Second)
-			description, err := s.FigureDescriber.DescribeFigure(figureCtx, FigureInput{
-				Content: data, MediaType: media, Caption: figure.Caption, Section: figure.Section,
-				Context: limitRunes(surrounding, 1500),
-			})
-			cancel()
-			description.Description = strings.TrimSpace(description.Description)
-			description.Summary = strings.TrimSpace(description.Summary)
-			if err != nil || description.Description == "" || description.Summary == "" ||
-				len([]rune(description.Description)) > 2400 || len([]rune(description.Summary)) > 600 {
-				figure.Status = "failed"
-				continue
-			}
-			figure.Status = "described"
-			captions[figure.CaptionBlock] = *figure
-			parts := []string{description.Description}
-			if description.Summary != description.Description {
-				parts = append(parts, description.Summary)
-			}
-			text := strings.Join(nonempty(parts), "\n")
-			imageUnits = append(imageUnits, WordUnit{Type: "image", Text: text, Block: figure.Block,
-				Section: figure.Section, Figure: figure.ID, Table: figure.Table, RowStart: figure.Row,
-				RowEnd: figure.Row, Position: figure.Position, Caption: figure.Caption})
 		}
+		figureCtx, cancel := context.WithTimeout(imageCtx, s.Settings.WordImageTimeout)
+		description, err := s.FigureDescriber.DescribeFigure(figureCtx, FigureInput{
+			Content: data, MediaType: media, Caption: figure.Caption, Section: figure.Section,
+			Context: limitRunes(surrounding, 1500),
+		})
+		cancel()
+		description.Description = strings.TrimSpace(description.Description)
+		description.Summary = strings.TrimSpace(description.Summary)
+		if err != nil || description.Description == "" || description.Summary == "" ||
+			len([]rune(description.Description)) > 2400 || len([]rune(description.Summary)) > 600 {
+			figure.Status = "failed"
+			continue
+		}
+		figure.Status = "described"
+		if figure.Kind == "visio" {
+			figure.Status = "fallback"
+		}
+		captions[figure.CaptionBlock] = *figure
+		parts := []string{description.Description}
+		if description.Summary != description.Description {
+			parts = append(parts, description.Summary)
+		}
+		text := strings.Join(nonempty(parts), "\n")
+		imageUnits = append(imageUnits, WordUnit{Type: "image", Text: text, Block: figure.Block,
+			Section: figure.Section, Figure: figure.ID, Table: figure.Table, RowStart: figure.Row,
+			RowEnd: figure.Row, Position: figure.Position, Caption: figure.Caption})
 	}
 	if len(captions) > 0 {
 		out := parsed.Units[:0]
 		for _, unit := range parsed.Units {
 			figure, bound := captions[unit.Block]
 			if unit.Role == "figure_caption" && bound {
-				if figure.Status == "described" {
+				// A figure that reached the index carries its caption in the section of every chunk.
+				if figure.Status == "described" || figure.Status == "structured" || figure.Status == "fallback" {
 					continue
 				}
 				unit.Type, unit.Figure = "image", figure.ID
@@ -262,8 +318,22 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 			parsed.Units = append(parsed.Units, WordUnit{Type: "image_boundary", Block: figure.Block,
 				Position: figure.Position, Table: figure.Table, RowStart: figure.Row})
 		}
+		if figure.Kind == "visio" && figure.Status != "structured" {
+			file.Warnings = append(file.Warnings, fmt.Sprintf("流程图 %d：%s", figure.ID, visioWarning(figure.Status)))
+		}
 	}
 	return doc, parsed, nil
+}
+
+func visioWarning(status string) string {
+	switch status {
+	case "fallback":
+		return "结构未解析，已改用视觉描述"
+	case "failed":
+		return "结构解析失败，未生成描述"
+	default:
+		return "没有可读的 .vsdx 源部件，未生成描述"
+	}
 }
 
 func limitRunes(text string, limit int) string {
@@ -321,7 +391,7 @@ func (s Service) WordTable(ctx context.Context, scope Scope, chunk Chunk) (WordT
 	if err != nil {
 		return WordTable{}, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, s.Settings.WordTableTimeout)
 	defer cancel()
 	return s.WordParser.ParseWordTable(callCtx, file.parsedBytes(), chunk.Word.Table)
 }
@@ -361,4 +431,48 @@ func (s Service) ReadWordTable(ctx context.Context, scope Scope, id string) ([]C
 		return nil, ErrForbidden
 	}
 	return repo.WordTableChunks(ctx, scope, focus)
+}
+
+// ReadWordFigure returns every current chunk of the figure a citation belongs to, like the table read.
+func (s Service) ReadWordFigure(ctx context.Context, scope Scope, id string) ([]Chunk, error) {
+	repo, ok := s.Repository.(WordRepository)
+	if !ok {
+		return nil, ErrForbidden
+	}
+	focus, err := s.Repository.Chunk(ctx, scope, id, true)
+	if err != nil {
+		return nil, err
+	}
+	if focus.Word == nil || focus.Word.Figure <= 0 {
+		return nil, ErrForbidden
+	}
+	return repo.WordFigureChunks(ctx, scope, focus)
+}
+
+// WordFigureView returns a figure citation's record, whether its preview can be shown, and its parsed flow.
+func (s Service) WordFigureView(ctx context.Context, scope Scope, chunk Chunk) (WordFigure, *WordFlow, bool, error) {
+	if chunk.Word == nil || chunk.Word.Figure <= 0 {
+		return WordFigure{}, nil, false, ErrForbidden
+	}
+	file, err := s.WordSource(ctx, scope, chunk)
+	if err != nil {
+		return WordFigure{}, nil, false, err
+	}
+	for _, figure := range file.Figures {
+		if figure.ID != chunk.Word.Figure {
+			continue
+		}
+		pkg, err := zip.NewReader(bytes.NewReader(file.parsedBytes()), int64(len(file.parsedBytes())))
+		if err != nil {
+			return figure, nil, false, ErrInvalidWord
+		}
+		_, _, imageErr := readWordImage(pkg, figure.Preview)
+		for i := range file.Flows {
+			if file.Flows[i].Figure == figure.ID {
+				return figure, &file.Flows[i], imageErr == nil, nil
+			}
+		}
+		return figure, nil, imageErr == nil, nil
+	}
+	return WordFigure{}, nil, false, ErrForbidden
 }

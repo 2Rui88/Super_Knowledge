@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const MaxWorkbookBytes = 16 << 20
@@ -45,9 +44,9 @@ func IsExcel(filename string) bool {
 
 func (s Service) parseWorkbook(ctx context.Context, workbook Workbook) ([]ExcelRecord, error) {
 	if s.DocReader == nil {
-		return nil, errors.New("Python DocReader is unavailable")
+		return nil, ErrParserMissing
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, s.Settings.ExcelParseTimeout)
 	defer cancel()
 	return s.DocReader.Parse(ctx, workbook)
 }

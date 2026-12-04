@@ -115,6 +115,15 @@ func (s Knowledge) WordTableChunks(ctx context.Context, scope kb.Scope, chunk kb
 		ORDER BY c.ordinal LIMIT 101`)
 }
 
+func (s Knowledge) WordFigureChunks(ctx context.Context, scope kb.Scope, chunk kb.Chunk) ([]kb.Chunk, error) {
+	args := scopeArgs(scope)
+	args["library"], args["document"], args["version"] = chunk.Library, chunk.Document, chunk.Version
+	args["figure"] = chunk.Word.Figure
+	return s.readChunks(ctx, args, `c.library_id=@library AND c.document_id=@document AND c.version=@version
+		AND d.current_version=c.version AND (c.word_meta->>'figure_id')::int=@figure
+		ORDER BY c.ordinal LIMIT 101`)
+}
+
 func (s Knowledge) CurrentChunks(ctx context.Context, scope kb.Scope, ids []string) ([]kb.Chunk, error) {
 	args := scopeArgs(scope)
 	args["ids"] = ids

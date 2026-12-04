@@ -1,6 +1,19 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_search;
 
+-- Vectors of another dimension cannot be compared with new ones. Keyword search keeps working
+-- until the documents are imported again.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('kb_index_entries') AND attname = 'embedding' AND NOT attisdropped
+            AND format_type(atttypid, atttypmod) <> 'vector(1024)') THEN
+        DROP INDEX IF EXISTS kb_vector_idx;
+        UPDATE kb_index_entries SET embedding = NULL;
+        ALTER TABLE kb_index_entries ALTER COLUMN embedding TYPE vector(1024);
+    END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS kb_libraries (
     tenant_id text NOT NULL,
     id text NOT NULL,
@@ -100,7 +113,7 @@ CREATE TABLE IF NOT EXISTS kb_index_entries (
     source_id text NOT NULL,
     source_type text NOT NULL CHECK (source_type IN ('chunk', 'question')),
     content text NOT NULL,
-    embedding vector(384),
+    embedding vector(1024),
     embedding_model text NOT NULL DEFAULT '',
     is_enabled boolean NOT NULL DEFAULT true,
     UNIQUE (tenant_id, source_id, source_type),
@@ -197,3 +210,6 @@ CREATE TABLE IF NOT EXISTS sk_citations (
     UNIQUE (run_id, handle),
     FOREIGN KEY (tenant, chunk_id) REFERENCES kb_chunks (tenant_id, id)
 );
+
+-- Flow nodes a citation names, kept for look-back highlighting; absent for other sources.
+ALTER TABLE sk_citations ADD COLUMN IF NOT EXISTS nodes jsonb NOT NULL DEFAULT '[]';

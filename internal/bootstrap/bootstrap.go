@@ -10,6 +10,7 @@ import (
 
 	"superknowledge/config"
 	"superknowledge/internal/agent"
+	"superknowledge/internal/converter"
 	"superknowledge/internal/corpus"
 	"superknowledge/internal/db"
 	"superknowledge/internal/demo"
@@ -30,6 +31,7 @@ import (
 type Application struct {
 	settings  config.Settings
 	knowledge kb.Service
+	reader    *docreader.Reader
 	runs      postgres.Runs
 	chat      model.Chat
 	modelName string
@@ -47,26 +49,46 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 		pool.Close()
 		return nil, err
 	}
+	reader, err := docreader.New(settings.Services.Docreader, settings.Services.Local())
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	docConverter, err := converter.New(settings.Services.Converter, settings.Services.Local())
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	// A configured service must be up before the app starts: a later upload would otherwise be
+	// the first to find out.
+	if err := reader.Check(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if err := docConverter.Check(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	var chat model.Chat = demo.Model{}
 	var embeddings kb.Embedder = demo.Embedder{}
 	var vision kb.FigureDescriber
 	modelName := "本地链路测试模型"
 	if options := settings.Models.Chat; options.Name != "" {
 		chat = provider.Client{BaseURL: options.BaseURL, APIKey: options.APIKey, ChatModel: options.Name,
-			HTTP: &http.Client{Timeout: options.Timeout}}
+			ExtraBody: options.ExtraBody, HTTP: &http.Client{Timeout: options.Timeout}}
 		modelName = options.Name
 	}
 	if options := settings.Models.Embedding; options.Name != "" {
 		embeddings = provider.Client{BaseURL: options.BaseURL, APIKey: options.APIKey, EmbeddingModel: options.Name,
-			HTTP: &http.Client{Timeout: options.Timeout}}
+			ExtraBody: options.ExtraBody, HTTP: &http.Client{Timeout: options.Timeout}}
 	}
 	if options := settings.Models.Vision; options.Name != "" {
 		vision = provider.Client{BaseURL: options.BaseURL, APIKey: options.APIKey, ChatModel: options.Name,
-			HTTP: &http.Client{Timeout: options.Timeout}}
+			ExtraBody: options.ExtraBody, HTTP: &http.Client{Timeout: options.Timeout}}
 	}
-	return &Application{settings: settings, close: pool.Close, chat: chat, modelName: modelName,
+	return &Application{settings: settings, close: pool.Close, chat: chat, modelName: modelName, reader: reader,
 		knowledge: kb.Service{Repository: postgres.Knowledge{Pool: pool}, Embedder: embeddings, Settings: settings.Knowledge,
-			DocReader: docreader.Reader{}, WordParser: docreader.Reader{}, FigureDescriber: vision},
+			DocReader: reader, WordParser: reader, WordConverter: docConverter, FigureDescriber: vision},
 		runs: postgres.Runs{Pool: pool}}, nil
 }
 
@@ -112,11 +134,12 @@ func (app *Application) Serve(ctx context.Context) error {
 			return history.Refresh(ctx, key, app.chat, agent.SummaryPrompt)
 		},
 	}
-	pdf := kb.PDFPipeline{Store: postgres.Knowledge{Pool: app.runs.Pool}, Reader: docreader.Reader{}, Embedder: app.knowledge.Embedder}
+	reader := app.reader
+	pdf := kb.PDFPipeline{Store: postgres.Knowledge{Pool: app.runs.Pool}, Reader: reader, Embedder: app.knowledge.Embedder}
 	if v := s.Models.Vision; v.BaseURL != "" {
-		pdf.Vision = provider.Client{BaseURL: v.BaseURL, APIKey: v.APIKey, HTTP: &http.Client{Timeout: v.Timeout}}
+		pdf.Vision = provider.Client{BaseURL: v.BaseURL, APIKey: v.APIKey, ExtraBody: v.ExtraBody, HTTP: &http.Client{Timeout: v.Timeout}}
 	}
-	httpAPI := httpapp.App{PDF: pdf.Store, PDFPreview: docreader.Reader{}.PDFPreview, PDFVisionEnabled: pdf.Vision != nil, Store: app.runs, Knowledge: app.knowledge, Worker: workers, Principal: principal,
+	httpAPI := httpapp.App{PDF: pdf.Store, PDFPreview: reader.PreviewPDF, PDFVisionEnabled: pdf.Vision != nil, Store: app.runs, Knowledge: app.knowledge, Worker: workers, Principal: principal,
 		Libraries: s.Identity.AllowedLibraries, Token: s.HTTP.Token, ModelName: app.modelName, Log: logger,
 		Ping: app.runs.Pool.Ping, StreamPoll: s.HTTP.StreamPoll, StreamHeartbeat: s.HTTP.StreamHeartbeat}
 

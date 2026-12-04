@@ -164,8 +164,8 @@ func (s Runs) Finish(ctx context.Context, r run.Run, outcome run.Outcome) ([]run
 			return nil, err
 		}
 		for _, cite := range outcome.Citations {
-			if _, err := tx.Exec(ctx, "INSERT INTO sk_citations (id,run_id,handle,tenant,chunk_id) VALUES ($1,$2,$3,$4,$5)",
-				cite.ID, r.ID, cite.Handle, r.Key.Tenant, cite.Chunk.ID); err != nil {
+			if _, err := tx.Exec(ctx, "INSERT INTO sk_citations (id,run_id,handle,tenant,chunk_id,nodes) VALUES ($1,$2,$3,$4,$5,$6::jsonb)",
+				cite.ID, r.ID, cite.Handle, r.Key.Tenant, cite.Chunk.ID, nonNil(cite.Nodes)); err != nil {
 				return nil, err
 			}
 		}
@@ -204,15 +204,14 @@ func (s Runs) Stale(ctx context.Context, principal run.Key, age time.Duration) (
 	return runs, rows.Err()
 }
 
-func (s Runs) Citation(ctx context.Context, id, tenant, actor, agent string) (string, kb.Scope, error) {
-	var chunkID string
-	var scope kb.Scope
-	err := s.Pool.QueryRow(ctx, `SELECT c.chunk_id,r.scope FROM sk_citations c JOIN sk_runs r ON r.id=c.run_id
-		WHERE c.id=$1 AND r.tenant=$2 AND r.actor=$3 AND r.agent=$4`, id, tenant, actor, agent).Scan(&chunkID, &scope)
+func (s Runs) Citation(ctx context.Context, id, tenant, actor, agent string) (run.CitationRecord, error) {
+	var record run.CitationRecord
+	err := s.Pool.QueryRow(ctx, `SELECT c.chunk_id,c.nodes,r.scope FROM sk_citations c JOIN sk_runs r ON r.id=c.run_id
+		WHERE c.id=$1 AND r.tenant=$2 AND r.actor=$3 AND r.agent=$4`, id, tenant, actor, agent).Scan(&record.Chunk, &record.Nodes, &record.Scope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = run.ErrNotFound
 	}
-	return chunkID, scope, err
+	return record, err
 }
 
 func (s Runs) CitationList(ctx context.Context, id string) ([]map[string]string, error) {

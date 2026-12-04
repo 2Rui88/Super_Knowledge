@@ -16,6 +16,7 @@ type wordKnowledge interface {
 	WordSource(context.Context, kb.Scope, kb.Chunk) (kb.WordFile, error)
 	WordTable(context.Context, kb.Scope, kb.Chunk) (kb.WordTable, error)
 	WordPicture(context.Context, kb.Scope, kb.Chunk) (kb.WordFigure, []byte, string, error)
+	WordFigureView(context.Context, kb.Scope, kb.Chunk) (kb.WordFigure, *kb.WordFlow, bool, error)
 }
 
 func (a App) uploadWord(w http.ResponseWriter, r *http.Request) {
@@ -87,12 +88,12 @@ func (a App) wordSource(w http.ResponseWriter, r *http.Request, scope kb.Scope, 
 		}
 		respond(w, 200, table)
 	case "figure":
-		figure, _, _, err := knowledge.WordPicture(r.Context(), scope, chunk)
-		if err != nil && figure.ID == 0 {
+		figure, flow, available, err := knowledge.WordFigureView(r.Context(), scope, chunk)
+		if err != nil {
 			a.failure(w, err)
 			return
 		}
-		respond(w, 200, map[string]any{"figure": figure, "available": err == nil})
+		respond(w, 200, map[string]any{"figure": figure, "available": available, "flow": flow})
 	case "image":
 		_, image, media, err := knowledge.WordPicture(r.Context(), scope, chunk)
 		if err != nil {

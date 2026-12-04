@@ -24,7 +24,7 @@ type Runs interface {
 	Start(context.Context, run.Key, string, string, kb.Scope) (run.Run, bool, error)
 	Get(context.Context, string, string, string, string) (run.Run, error)
 	Finish(context.Context, run.Run, run.Outcome) ([]run.Record, error)
-	Citation(context.Context, string, string, string, string) (string, kb.Scope, error)
+	Citation(context.Context, string, string, string, string) (run.CitationRecord, error)
 	CitationList(context.Context, string) ([]map[string]string, error)
 	Events(context.Context, string, int64) ([]run.Event, error)
 }
@@ -217,13 +217,13 @@ func (a App) stop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a App) citation(w http.ResponseWriter, r *http.Request) {
-	id, scope, err := a.Store.Citation(r.Context(), r.PathValue("id"), a.Principal.Tenant, a.Principal.Actor, a.Principal.Agent)
+	record, err := a.Store.Citation(r.Context(), r.PathValue("id"), a.Principal.Tenant, a.Principal.Actor, a.Principal.Agent)
 	if err != nil {
 		a.failure(w, err)
 		return
 	}
-	scope = scope.IntersectLibraries(a.baseScope())
-	chunk, err := a.Knowledge.Chunk(r.Context(), scope, id, false)
+	scope := record.Scope.IntersectLibraries(a.baseScope())
+	chunk, err := a.Knowledge.Chunk(r.Context(), scope, record.Chunk, false)
 	if err != nil {
 		a.failure(w, err)
 		return
@@ -240,7 +240,18 @@ func (a App) citation(w http.ResponseWriter, r *http.Request) {
 		a.wordSource(w, r, scope, chunk, view)
 		return
 	}
-	respond(w, 200, chunk)
+	// The cited flow nodes ride along so a later client can highlight them; the chunk shape is unchanged.
+	respond(w, 200, struct {
+		kb.Chunk
+		CitationNodes []string `json:"citation_nodes"`
+	}{chunk, nonNil(record.Nodes)})
+}
+
+func nonNil(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func (a App) events(w http.ResponseWriter, r *http.Request) {

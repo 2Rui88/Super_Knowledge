@@ -46,6 +46,15 @@ type Citation struct {
 	ID     string   `json:"citation_id"`
 	Handle string   `json:"handle"`
 	Chunk  kb.Chunk `json:"source"`
+	// Nodes names the flow nodes the cited sentences rely on, for look-back highlighting.
+	Nodes []string `json:"nodes,omitempty"`
+}
+
+// CitationRecord is what the citation endpoint needs about one stored citation.
+type CitationRecord struct {
+	Chunk string
+	Nodes []string
+	Scope kb.Scope
 }
 
 type Event struct {

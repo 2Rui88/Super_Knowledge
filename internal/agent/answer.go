@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -13,40 +14,125 @@ import (
 	"superknowledge/internal/run"
 )
 
-var refPattern = regexp.MustCompile(`<ref id="(chunk://[1-9][0-9]*)"/>`)
+// A citation may name the flow nodes its sentence relies on: <ref id="chunk://3" nodes="验收|归档"/>.
+var refPattern = regexp.MustCompile(`<ref id="(chunk://[1-9][0-9]*)"(?: nodes="([^"]*)")?/>`)
 var anyRef = regexp.MustCompile(`(?i)<\s*/?\s*ref\b`)
 
-func parseAnswer(text string, evidence map[string]kb.Chunk) ([]run.Citation, bool) {
-	matches := refPattern.FindAllStringSubmatch(text, -1)
-	var refs []run.Citation
-	seen := map[string]bool{}
-	for _, match := range matches {
+// maxCitedNodes bounds the node list one citation can carry.
+const maxCitedNodes = 64
+
+// parseAnswer checks the citations of a draft. It returns the answer with every marker rewritten to the
+// plain form clients render; the cited nodes stay in the citation records only.
+func parseAnswer(text string, evidence map[string]kb.Chunk) (string, []run.Citation, bool) {
+	refs := []run.Citation{}
+	handles := map[string]int{}
+	unknown := false
+	answer := refPattern.ReplaceAllStringFunc(text, func(marker string) string {
+		match := refPattern.FindStringSubmatch(marker)
 		chunk, ok := evidence[match[1]]
 		if !ok {
-			return nil, false
+			unknown = true
+			return marker
 		}
-		if !seen[match[1]] {
+		index, seen := handles[match[1]]
+		if !seen {
+			index = len(refs)
+			handles[match[1]] = index
 			refs = append(refs, run.Citation{ID: run.ID(), Handle: match[1], Chunk: chunk})
-			seen[match[1]] = true
 		}
-	}
+		// A chunk cited twice keeps one record with both node lists merged.
+		for _, node := range citedNodes(match[2], chunk) {
+			if !slices.Contains(refs[index].Nodes, node) {
+				refs[index].Nodes = append(refs[index].Nodes, node)
+			}
+		}
+		return "<ref id=\"" + match[1] + "\"/>"
+	})
+	// The answer keeps its well-formed markers, so leftovers are judged on the text without them.
 	plain := strings.TrimSpace(refPattern.ReplaceAllString(text, ""))
-	if plain == "" || anyRef.MatchString(plain) {
-		return nil, false
+	answer = strings.TrimSpace(answer)
+	if unknown || plain == "" || anyRef.MatchString(plain) {
+		return "", nil, false
 	}
 	if len(refs) == 0 {
+		// A short question needs no citation; anything else without one is not an acceptable answer.
 		trim := strings.TrimRight(plain, "？?")
-		clarification := trim != plain && utf8.RuneCountInString(trim) <= 150 && !strings.ContainsAny(trim, "。\n")
-		return nil, clarification
+		if trim != plain && utf8.RuneCountInString(trim) <= 150 && !strings.ContainsAny(trim, "。\n") {
+			return answer, nil, true
+		}
+		return "", nil, false
 	}
-	return refs, true
+	return answer, refs, true
+}
+
+// citedNodes keeps the names that belong to the cited chunk. Unknown names are dropped instead of failing
+// the citation: a wrong highlight must not take an otherwise valid reference away.
+func citedNodes(raw string, chunk kb.Chunk) []string {
+	if raw == "" || chunk.Word == nil {
+		return nil
+	}
+	var nodes []string
+	for _, name := range strings.Split(raw, "|") {
+		name = strings.TrimSpace(name)
+		if name == "" || slices.Contains(nodes, name) {
+			continue
+		}
+		for _, node := range chunk.Word.Nodes {
+			if node.Name == name {
+				nodes = append(nodes, name)
+				break
+			}
+		}
+		if len(nodes) == maxCitedNodes {
+			break
+		}
+	}
+	return nodes
+}
+
+// plainRefs rewrites well-formed markers to the plain form, whatever nodes they name.
+func plainRefs(text string) string {
+	return refPattern.ReplaceAllStringFunc(text, func(marker string) string {
+		return "<ref id=\"" + refPattern.FindStringSubmatch(marker)[1] + "\"/>"
+	})
+}
+
+// citationStream keeps clients from seeing a half citation marker or its node list while an answer
+// streams in. Complete markers come out in the plain form the answer is stored with.
+type citationStream struct{ held strings.Builder }
+
+func (c *citationStream) push(text string) string {
+	c.held.WriteString(text)
+	buffered := c.held.String()
+	c.held.Reset()
+	// Everything up to hold is shown now; the rest may still become a citation marker.
+	hold := len(buffered)
+	if at := strings.LastIndex(buffered, "<ref"); at >= 0 && !strings.Contains(buffered[at:], ">") {
+		hold = at
+	} else {
+		for size := 1; size < len("<ref"); size++ {
+			if strings.HasSuffix(buffered, "<ref"[:size]) {
+				hold = len(buffered) - size
+				break
+			}
+		}
+	}
+	c.held.WriteString(buffered[hold:])
+	return plainRefs(buffered[:hold])
+}
+
+// rest releases a marker that never completed once the model is done.
+func (c *citationStream) rest() string {
+	text := c.held.String()
+	c.held.Reset()
+	return text
 }
 
 func (s *execution) finishDraft(ctx context.Context, text, reason string, canRepair bool) (run.Outcome, error) {
 	text = strings.TrimSpace(text)
-	refs, ok := parseAnswer(text, s.tools.exposed)
+	answer, refs, ok := parseAnswer(text, s.tools.exposed)
 	if ok {
-		return s.outcome(text, refs, reason), nil
+		return s.outcome(answer, refs, reason), nil
 	}
 	if len(s.tools.exposed) > 0 && canRepair && ctx.Err() == nil {
 		evidence := map[string]string{}
@@ -58,8 +144,8 @@ func (s *execution) finishDraft(ctx context.Context, text, reason string, canRep
 		msg := model.Message{Role: "user", Content: string(data)}
 		reply, err := s.call(ctx, "repair", repairPrompt, &msg, nil, s.engine.Settings.MaxRounds+1)
 		if err == nil && len(reply.Calls) == 0 && natural(reply.Finish) {
-			if refs, ok := parseAnswer(strings.TrimSpace(reply.Text), s.tools.exposed); ok {
-				return s.outcome(strings.TrimSpace(reply.Text), refs, "citation_repaired"), nil
+			if answer, refs, ok := parseAnswer(strings.TrimSpace(reply.Text), s.tools.exposed); ok {
+				return s.outcome(answer, refs, "citation_repaired"), nil
 			}
 		}
 	}

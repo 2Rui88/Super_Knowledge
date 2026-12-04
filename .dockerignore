@@ -11,9 +11,14 @@
 !internal/**
 !docreader/
 !docreader/**
+!servicekit/
+!servicekit/**
+!converter/
+!converter/**
 !testdata/
 !testdata/knowledge/
 !testdata/knowledge/**
 **/__pycache__
 **/*.pyc
 **/*_test.go
+**/tests/

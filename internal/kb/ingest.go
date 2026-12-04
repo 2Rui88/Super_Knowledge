@@ -100,7 +100,8 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 		}
 		version = fingerprint(fmt.Sprintf("word-v1\x00%s\x00%s\x00%d:%d:%d:%d\x00%s\x00%s",
 			document.Title, document.Word.Filename, s.Settings.ChunkRunes, s.Settings.WordChunkRunes,
-			s.Settings.WordOverlapRunes, s.Settings.WordIndexRunes, fingerprint(string(document.Word.Content)), strings.Join(described, ",")))
+			s.Settings.WordOverlapRunes, s.Settings.WordIndexRunes, fingerprint(string(document.Word.Content)), strings.Join(described, ",")) +
+			wordFlowSignature(document.Word))
 		chunks, err = splitWord(document, version, parsed, s.Settings)
 		if err != nil {
 			return IngestResult{}, err
@@ -198,6 +199,30 @@ func (s Service) Ingest(ctx context.Context, tenant string, document Document) (
 		}
 	}
 	return result, nil
+}
+
+// wordFlowSignature covers the Visio content that reaches the index, so a changed rendering or a newly
+// available vision model publishes a new version. Documents without Visio keep their version.
+func wordFlowSignature(file *WordFile) string {
+	if file == nil {
+		return ""
+	}
+	var parts []string
+	for _, flow := range file.Flows {
+		parts = append(parts, fmt.Sprint(flow.Figure)+":"+flow.Status)
+		for _, node := range flow.Nodes {
+			parts = append(parts, node.ID+"\x00"+node.Description)
+		}
+	}
+	for _, figure := range file.Figures {
+		if figure.Kind == "visio" && figure.Status == "fallback" {
+			parts = append(parts, fmt.Sprint(figure.ID)+":fallback")
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\x00flows\x00" + fingerprint(strings.Join(parts, "\x00"))
 }
 
 func validateVector(vector []float32) error {

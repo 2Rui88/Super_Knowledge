@@ -1,8 +1,15 @@
 package provider
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"superknowledge/internal/kb"
 )
 
 func TestReadStreamCombinesPartsAndUsage(t *testing.T) {
@@ -19,5 +26,24 @@ data: [DONE]
 	if err != nil || len(reply.Calls) != 1 || reply.Calls[0].Function.Arguments != `{"query":"报销"}` ||
 		reply.Calls[0].ID != "call_1" || reply.Usage.Input != 80 || reply.Text != "查阅" || text.String() != reply.Text {
 		t.Fatalf("unexpected stream: %+v %v", reply, err)
+	}
+}
+
+func TestEmbedMergesExtraBodyWithoutReplacingRequestFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["model"] != "embedding-fixture" || payload["enable_thinking"] != false || payload["dimensions"] != float64(kb.Dimensions) {
+			t.Errorf("unexpected payload: %+v", payload)
+		}
+		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[0.5,0.25]}]}`)
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL, EmbeddingModel: "embedding-fixture", HTTP: server.Client(),
+		ExtraBody: map[string]any{"enable_thinking": false, "model": "ignored"}}
+	if _, err := client.Embed(context.Background(), []string{"报销"}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -6,18 +6,23 @@ import (
 	"encoding/xml"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 type WordFlow struct {
-	Figure int        `json:"figure_id"`
-	Status string     `json:"status"`
-	Part   string     `json:"part,omitempty"`
-	Reason string     `json:"reason,omitempty"`
-	Nodes  []FlowNode `json:"nodes,omitempty"`
-	Edges  []FlowEdge `json:"edges,omitempty"`
-	Lanes  []FlowLane `json:"lanes,omitempty"`
+	Figure int    `json:"figure_id"`
+	Status string `json:"status"`
+	Part   string `json:"part,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Warnings record single-edge problems that no longer fail the whole diagram.
+	Warnings []string   `json:"warnings,omitempty"`
+	Nodes    []FlowNode `json:"nodes,omitempty"`
+	Edges    []FlowEdge `json:"edges,omitempty"`
+	Lanes    []FlowLane `json:"lanes,omitempty"`
+
+	overflow int
 }
 
 type FlowNode struct {
@@ -26,6 +31,23 @@ type FlowNode struct {
 	Type     string `json:"type"`
 	Lane     string `json:"lane,omitempty"`
 	ShapeRef string `json:"vsdx_shape_ref"`
+	// Description is the node's rendered line, filled in after parsing.
+	Description string `json:"description,omitempty"`
+}
+
+// Individual warnings are listed up to maxFlowWarnings; the rest are counted in one summary.
+const maxFlowWarnings = 20
+
+func (f *WordFlow) warn(text string) {
+	if len(f.Warnings) < maxFlowWarnings {
+		f.Warnings = append(f.Warnings, text)
+		return
+	}
+	if len(f.Warnings) == maxFlowWarnings {
+		f.Warnings = append(f.Warnings, "")
+	}
+	f.overflow++
+	f.Warnings[len(f.Warnings)-1] = fmt.Sprintf("另有 %d 处连接线或分支问题未逐条列出", f.overflow)
 }
 
 type FlowLane struct {
@@ -151,7 +173,7 @@ func extractWordFlow(pkg *zip.Reader, figure WordFigure) WordFlow {
 	}
 	if err != nil {
 		flow.Status, flow.Reason = "failed", err.Error()
-		flow.Nodes, flow.Edges, flow.Lanes = nil, nil, nil
+		flow.Nodes, flow.Edges, flow.Lanes, flow.Warnings = nil, nil, nil, nil
 		return flow
 	}
 	flow.Status = "parsed"
@@ -216,21 +238,23 @@ func addVisioPage(flow *WordFlow, pageID string, page visioPage, masters map[str
 	ref := func(id string) string { return pageID + ":" + id }
 	type ends struct{ source, target string }
 	lines := map[string]ends{}
+	broken := map[string]bool{}
 	var order []string
 	for _, record := range page.Connects {
 		end, exists := lines[record.Line]
 		if !exists {
 			order = append(order, record.Line)
 		}
+		// A connector end glued to two shapes has no reliable direction; that edge is dropped later.
 		switch record.Endpoint {
 		case "BeginX", "BeginY":
 			if end.source != "" && end.source != record.Node {
-				return fmt.Errorf("conflicting Visio source endpoint")
+				broken[record.Line] = true
 			}
 			end.source = record.Node
 		case "EndX", "EndY":
 			if end.target != "" && end.target != record.Node {
-				return fmt.Errorf("conflicting Visio target endpoint")
+				broken[record.Line] = true
 			}
 			end.target = record.Node
 		}
@@ -239,9 +263,12 @@ func addVisioPage(flow *WordFlow, pageID string, page visioPage, masters map[str
 	shapes := map[string]visioShape{}
 	nodeTypes := map[string]string{}
 	in, out := map[string]int{}, map[string]int{}
-	for _, edge := range lines {
-		in[edge.target]++
-		out[edge.source]++
+	for _, id := range order {
+		// Connectors with a conflicting end are dropped below, so they must not shape the node types.
+		if end := lines[id]; !broken[id] {
+			in[end.target]++
+			out[end.source]++
+		}
 	}
 	type laneRect struct {
 		name                     string
@@ -342,18 +369,32 @@ func addVisioPage(flow *WordFlow, pageID string, page visioPage, masters map[str
 	if err := walk(page.Shapes, "", 0); err != nil {
 		return err
 	}
+	unlabeled := map[string]int{}
 	for _, id := range order {
 		end := lines[id]
 		line, exists := shapes[id]
-		if !exists || nodeTypes[end.source] == "" || nodeTypes[end.target] == "" {
-			return fmt.Errorf("Visio connection %s has unresolved endpoints", ref(id))
+		switch {
+		case broken[id]:
+			flow.warn(fmt.Sprintf("连接线 %s 的同一端连到了两个形状，已忽略", ref(id)))
+			continue
+		case !exists || nodeTypes[end.source] == "" || nodeTypes[end.target] == "":
+			flow.warn(fmt.Sprintf("连接线 %s 的端点无法识别，已忽略", ref(id)))
+			continue
 		}
 		condition, defaultBranch := string(line.Text), line.defaultBranch()
 		if nodeTypes[end.source] == "exclusiveGateway" && condition == "" && (defaultBranch == nil || !*defaultBranch) {
-			return fmt.Errorf("Visio gateway %s has an unlabeled branch", ref(end.source))
+			unlabeled[end.source]++
 		}
 		flow.Edges = append(flow.Edges, FlowEdge{Source: ref(end.source), Target: ref(end.target), Condition: condition,
 			IsDefault: defaultBranch, Direction: "xml"})
+	}
+	gateways := make([]string, 0, len(unlabeled))
+	for id := range unlabeled {
+		gateways = append(gateways, id)
+	}
+	slices.Sort(gateways)
+	for _, id := range gateways {
+		flow.warn(fmt.Sprintf("判定节点 %s 有 %d 条出边没有条件文字", ref(id), unlabeled[id]))
 	}
 	return nil
 }

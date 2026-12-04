@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -21,6 +22,7 @@ type Client struct {
 	APIKey         string
 	ChatModel      string
 	EmbeddingModel string
+	ExtraBody      map[string]any
 	HTTP           *http.Client
 }
 
@@ -29,6 +31,17 @@ func (c Client) ID() string {
 }
 
 func (c Client) send(ctx context.Context, path string, data any) (*http.Response, error) {
+	// Extra fields never replace the fields of the request itself.
+	if request, ok := data.(map[string]any); ok && len(c.ExtraBody) > 0 {
+		merged := make(map[string]any, len(request)+len(c.ExtraBody))
+		maps.Copy(merged, request)
+		for key, value := range c.ExtraBody {
+			if _, exists := request[key]; !exists {
+				merged[key] = value
+			}
+		}
+		data = merged
+	}
 	body, err := json.Marshal(data)
 	if err != nil {
 		return nil, err

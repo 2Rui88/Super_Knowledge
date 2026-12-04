@@ -1,10 +1,12 @@
 import io
 import re
+import zipfile
 
 from docx import Document
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
+from .. import protocols
 from . import word_table as T
 
 MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
@@ -17,10 +19,12 @@ R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
 
 # ----------------------------- 可调参数 -----------------------------
-UNITS_VERSION = 'word-units-v1'
+UNITS_VERSION = protocols.WORD_UNITS
 MAX_SDT_DEPTH = 3            # 内容控件（w:sdt）最多展开几层
 MAX_TEXT = 8 << 20           # 全文文字上限，与 Excel 解析一致
 MAX_TABLES = 20_000
+MAX_ENTRIES = 10_000         # docx 包里的条目数上限
+MAX_EXPANDED = 256 << 20     # docx 包展开后的大小上限
 TITLE_RE = re.compile(r'^(?:title|文档标题)$', re.I)
 SUBTITLE_RE = re.compile(r'^(?:subtitle|副标题)$', re.I)
 CAPTION_STYLE_RE = re.compile(r'^(?:caption|题注)$', re.I)
@@ -654,9 +658,30 @@ def build_units(doc, budget=800, doc_title=''):
     return out
 
 
+def check_package(payload):
+    """Reject packages that would exhaust memory or are not Word documents, before anything is parsed."""
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        entries = archive.infolist()
+        if len(entries) > MAX_ENTRIES or sum(item.file_size for item in entries) > MAX_EXPANDED:
+            raise ValueError('Word package exceeds the expanded size or entry limit')
+        if len({item.filename for item in entries}) != len(entries):
+            raise ValueError('duplicate Word package entries')
+        if "word/document.xml" not in archive.namelist():
+            raise ValueError('Word document part is absent')
+
+
+def open_docx(payload):
+    """A validated, opened docx. Raises ValueError for anything that is not a Word document."""
+    check_package(payload)
+    doc = Document(io.BytesIO(payload))
+    if doc.part.content_type != "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml":
+        raise ValueError("the package is not a DOCX document")
+    return doc
+
+
 def parse_document(payload, budget=800, doc_title=''):
     """docx 字节 → 单元 dict。"""
-    return build_units(Document(io.BytesIO(payload)), budget, doc_title)
+    return build_units(open_docx(payload), budget, doc_title)
 
 
 def table_structure(doc, table_id):

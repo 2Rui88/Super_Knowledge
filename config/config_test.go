@@ -16,7 +16,7 @@ func TestDefaultsMatchLocalServices(t *testing.T) {
 	if err := settings.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if settings.Agent.MaxRounds != 5 || settings.Worker.RunTimeout != time.Minute ||
+	if settings.Agent.MaxRounds != 5 || settings.Worker.RunTimeout != 3*time.Minute ||
 		settings.Knowledge.Matches*settings.Knowledge.RecallMultiplier != 150 ||
 		settings.Memory.SummaryThreshold != 20 || settings.Redis.HistoryTTL != 7*24*time.Hour {
 		t.Fatalf("unexpected local defaults: %+v %+v %+v", settings.Agent, settings.Knowledge, settings.Memory)

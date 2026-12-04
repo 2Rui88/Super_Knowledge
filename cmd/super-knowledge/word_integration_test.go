@@ -9,12 +9,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
-	"superknowledge/internal/docreader"
 	"superknowledge/internal/kb"
 	"superknowledge/internal/model"
 )
@@ -69,11 +67,7 @@ sys.stdout.buffer.write(encoded.getvalue())
 
 func TestWordUploadSearchAndCitation(t *testing.T) {
 	e := integrationEnv(t)
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.knowledge.WordParser = docreader.Reader{Dir: root}
+	e.knowledge.WordParser = localReader(t)
 	e.knowledge.FigureDescriber = wordFixtureVision{}
 	if err := e.knowledge.EnsureLibrary(e.ctx, e.principal.Tenant, kb.Library{
 		ID: "product", Name: "Word", Keyword: true, EmbeddingModel: e.knowledge.Embedder.ID(),
@@ -145,7 +139,7 @@ func TestWordUploadSearchAndCitation(t *testing.T) {
 		return out
 	}
 	original := wordFixture(t, e.ctx, "200")
-	if _, _, err := e.knowledge.WordParser.ParseWord(e.ctx, kb.WordFile{Filename: "sample.docx", Content: original}, 512); err != nil {
+	if _, err := e.knowledge.WordParser.ParseWord(e.ctx, kb.WordFile{Filename: "sample.docx", Content: original}, 512); err != nil {
 		t.Fatalf("parse generated fixture: %v", err)
 	}
 	noVision := e.knowledge

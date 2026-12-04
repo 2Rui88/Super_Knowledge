@@ -22,11 +22,35 @@ redis:
   history_ttl: 168h
   summary_ttl: 1h
 
+services:
+  # 两个 Python 服务：docreader 解析 PDF、docx、xlsx，converter 把旧版 .doc 转成 .docx。
+  # url 留空时退回本地方式，每次调用临时启动 Python 子进程，用 python 和 dir 指定解释器和包所在的目录。
+  # 服务地址也可用环境变量 SK_DOCREADER_URL、SK_CONVERTER_URL 设置，访问令牌用 SK_DOCREADER_TOKEN、SK_CONVERTER_TOKEN。
+  python: python
+  dir: ""
+  # 子进程到了时限后，留给它停掉自己启动的进程（例如 LibreOffice）的时间；超过后不再等它的输出。
+  grace: 30s
+  docreader:
+    url: ""
+    # 单次请求最长等待；页面上渲染引用预览图也受它约束。
+    timeout: 3m
+    # 启动时等待服务就绪的时间。
+    ready_timeout: 60s
+  converter:
+    url: ""
+    # 等待一次转换的最长时间。要长于 converter 自己的转换时限（默认 300 秒）加上终止宽限，
+    # 转换超时时才能收到服务明确的答复，而不是在这里先断开。
+    timeout: 6m
+    ready_timeout: 60s
+
 models:
   chat:
     name: ""
-    base_url: https://api.openai.com/v1
-    timeout: 55s
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    timeout: 120s
+    # 随请求体一并提交的供应商参数。enable_thinking: false 关闭千问的思考模式；改用其他供应商时删掉 extra_body。
+    extra_body:
+      enable_thinking: false
   embedding:
     name: ""
     base_url: ""
@@ -34,22 +58,25 @@ models:
   vision:
     name: ""
     base_url: ""
-    timeout: 15s
+    timeout: 120s
+    # 同 chat.extra_body，作用于 Word 图片描述和 PDF 识别。
+    extra_body:
+      enable_thinking: false
 
 agent:
   max_rounds: 5
   context_tokens: 128000
   output_tokens: 4096
-  tool_timeout: 5s
+  tool_timeout: 10s
   tool_output_runes: 24000
 
 worker:
   concurrency: 4
   poll_interval: 150ms
   maintenance_interval: 2s
-  run_timeout: 60s
+  run_timeout: 180s
   stale_grace: 20s
-  summary_timeout: 20s
+  summary_timeout: 60s
   persist_timeout: 5s
 
 knowledge:
@@ -64,10 +91,20 @@ knowledge:
   keyword_weight: 0.3
   mmr_lambda: 0.7
   chunk_runes: 800
-  embedding_batch: 32
+  # 百炼的千问向量模型单次请求最多 10 条。
+  embedding_batch: 10
   word_chunk_runes: 512
   word_overlap_runes: 80
   word_index_runes: 800
+  # 描述 Word 中单张图片的时限；一篇文档的全部图片描述另有 word_image_budget 的总预算，最多描述 word_max_images 张。
+  word_image_timeout: 30s
+  # 解析一份 Word 文档的时限，以及引用回看时读取一张表格结构的时限。
+  word_parse_timeout: 105s
+  word_image_budget: 90s
+  word_max_images: 64
+  word_table_timeout: 20s
+  # 解析一份 Excel 工作簿的时限。
+  excel_parse_timeout: 45s
 
 memory:
   recent_count: 200

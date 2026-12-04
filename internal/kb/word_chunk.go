@@ -66,6 +66,11 @@ func assembleWord(parsed ParsedWord) ([]rune, []WordTextSource) {
 			markdown = append(markdown, '\n', '\n')
 		}
 		start := len(markdown)
+		unit.NodeSpans = slices.Clone(unit.NodeSpans)
+		for i := range unit.NodeSpans {
+			unit.NodeSpans[i].Start += start
+			unit.NodeSpans[i].End += start
+		}
 		markdown = append(markdown, []rune(text)...)
 		unit.Text = ""
 		sources = append(sources, WordTextSource{Start: start, End: len(markdown), WordUnit: unit})
@@ -104,6 +109,18 @@ func splitWord(document Document, version string, parsed ParsedWord, settings Se
 			}
 		}
 		body := strings.Join(texts, "\n")
+		// A chunk lists the flow nodes whose lines it carries; spans of lines that were cut in half still count.
+		var nodes []FlowNodeRef
+		seenNodes := map[string]bool{}
+		for _, src := range selected {
+			for _, span := range src.NodeSpans {
+				if seenNodes[span.ID] || span.End <= src.Start || span.Start >= src.End {
+					continue
+				}
+				seenNodes[span.ID] = true
+				nodes = append(nodes, FlowNodeRef{ID: span.ID, Name: span.Name})
+			}
+		}
 		ordinal := len(chunks) + 1
 		kind := first.Type
 		if kind == "table_row" {
@@ -118,7 +135,7 @@ func splitWord(document Document, version string, parsed ParsedWord, settings Se
 			Version: version, Title: document.Title, Section: wordSection(first), Body: body, Ordinal: ordinal,
 			StartLine: first.Block, EndLine: last.Block, exactTerms: slices.Compact(terms),
 			Word: &WordChunkMeta{Type: kind, Section: first.Section, Table: first.Table, Figure: first.Figure,
-				Rows: mergeWordRanges(rows), Sources: slices.Clone(selected)}})
+				Rows: mergeWordRanges(rows), Nodes: nodes, Sources: slices.Clone(selected)}})
 		segments = append(segments, segment)
 		selected = nil
 		currentSize = 0
