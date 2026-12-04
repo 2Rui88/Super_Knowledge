@@ -4,6 +4,8 @@ services:
     image: super-knowledge-app:local
     build:
       context: .
+      args:
+        GOPROXY: "${SK_BUILD_GOPROXY:-https://proxy.golang.org,direct}"
     init: true
     depends_on:
       postgres:
