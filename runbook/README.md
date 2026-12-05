@@ -56,7 +56,7 @@ go run ./cmd/super-knowledge serve
 
 表格结论的引用可打开原表并高亮原行，图片引用可打开对应的嵌入图片。启用普通图片描述时，配置 `SK_VISION_BASE_URL`、`SK_VISION_MODEL` 和 `SK_VISION_API_KEY`，使用支持图片输入的 OpenAI 兼容模型，每张图片的描述时限由 `knowledge.word_image_timeout` 控制，默认 30 秒。视觉模型未配置时仍可导入正文和表格。
 
-内嵌 Visio 支持 `.vsdx` 源部件和含 `VisioDocument` 流的旧版 v11 `.vsd` 对象。系统从旧版 Visio 的 ShapeSheet 公式提取有明确端点的连接及其分支文字，保留图内页号和形状 ID。支持的节点和关系都会入索引，前端点击引用后高亮对应节点。旧版图未确认的连接会被省略，详见导入报告 `word.flows[].warnings`。完全无法确认连线的旧版图会保留图的引用，原图可用时提供预览。`.vsdx` 的视觉描述沿用现有配置。接入流程图存储时，应用可实现 `kb.FlowSink`。
+内嵌 Visio 支持 `.vsdx` 源部件和含 `VisioDocument` 流的旧版 v11 `.vsd` 对象。系统从旧版 Visio 的 ShapeSheet 公式提取有明确端点的连接及其分支文字，保留图内页号和形状 ID。支持的节点和关系都会入索引，前端点击引用后高亮对应节点。旧版图未确认的连接会被省略，详见导入报告 `word.flows[].warnings`。完全无法确认连线的旧版图会保留图的引用，原图可用时提供预览。`.vsdx` 的视觉描述沿用现有配置。
 
 Compose 的 docreader 镜像包含 EMF/WMF 预览转 PNG 的工具。宿主机使用子进程方式时，可在 PATH 中提供 `emf2svg-conv`、`rsvg-convert` 和 `wmf2gd` 以启用旧版图的原图预览。配置 `DOCREADER_LEGACY_VISIO_TIMEOUT` 控制单份文档的旧版 Visio 解析和预览总时限，默认 15 秒，设为 0 可停用。使用 `DOCREADER_LEGACY_VISIO_MB` 调整每份文档旧版 Visio 嵌入对象的累计读取预算，默认 8 MiB。
 
@@ -183,7 +183,7 @@ go run ./cmd/super-knowledge serve -config ./config/application.yaml
 
 ### 使用百炼的千问模型
 
-把 [.env.example](../.env.example) 复制为项目根目录的 `.env`，填入百炼 API Key。Compose 会自动读取 `.env`；在宿主机直接运行 Go 服务时，需要把同名变量设置到终端环境。三个用途共用同一个 Key 和接口地址。
+可填写项目根目录的 `.env`。缺少该文件时，先复制 [.env.example](../.env.example)。为需要启用的用途填写模型名、兼容接口地址和 API Key，随后执行 `docker compose up -d api worker`。模型名称留空时使用本地聊天或向量模型，视觉识别保持关闭。宿主机直接运行 Go 服务时，需将同名变量设到终端环境。现有知识库使用原绑定的向量模型，暂时只接入聊天时保持 `SK_EMBEDDING_MODEL` 为空。
 
 | 用途 | 模型 | 说明 |
 | --- | --- | --- |
@@ -202,6 +202,6 @@ go run ./cmd/super-knowledge serve -config ./config/application.yaml
 
 Word、Excel 和 PDF 上传保存到 PostgreSQL 后返回 HTTP 202，JSON 包含入库任务 `id` 和 `state`。使用 `GET /api/knowledge-bases/{library}/ingestions/{id}` 查询状态，提交 `POST /api/knowledge-bases/{library}/ingestions/{id}/retry` 重试，或提交 `POST /api/knowledge-bases/{library}/ingestions/{id}/cancel` 取消。页面每 1.5 秒刷新状态，显示结果摘要、错误和重试按钮。`seed` 会等待所有入库完成。
 
-PDF 上传仍使用 `POST /api/knowledge-bases/{library}/pdfs` 和 multipart 字段 `file`，文件上限 32 MiB。原件可从 `GET /api/knowledge-bases/{library}/pdfs/{id}/original` 下载。新版本全部处理后切换索引，切换前仍可检索旧版本。部分页失败时发布成功内容，在状态中列出失败页。重试复用已完成的页面。配置 `SK_VISION_MODEL` 和对应接口后，可以重新上传此前未识别的 PDF 来补充图片识别。
+PDF 上传仍使用 `POST /api/knowledge-bases/{library}/pdfs` 和 multipart 字段 `file`，文件上限 32 MiB。原件可从 `GET /api/knowledge-bases/{library}/pdfs/{id}/original` 下载。新版本全部处理后切换索引，切换前仍可检索旧版本。部分页失败时发布成功内容，在状态中列出失败页。重试复用已完成的页面。`knowledge.pdf` 配置切块长度、重叠、向量输入长度和批量大小。上传时记录配置，已排队的任务和失败页重试沿用原设置。配置 `SK_VISION_MODEL` 和对应接口后，可以重新上传此前未识别的 PDF 来补充图片识别。
 
 通过独立的 `SK_ADMIN_TOKEN` 调用 `GET /api/admin/queues` 可查看待处理任务、运行中任务、最久等待时间和账本汇总。用 `GET /api/admin/jobs?state=dead` 查看死信，向 `POST /api/admin/jobs/{id}/retry` 提交重试。任务 ID 可关联 worker 日志和 PostgreSQL 的 `sk_jobs`。Redis 恢复连接后，worker 会补投账本中的未完成任务。
