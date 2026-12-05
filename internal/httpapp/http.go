@@ -80,6 +80,9 @@ var styles []byte
 //go:embed flow.js
 var flowScript []byte
 
+//go:embed vendor/markdown-it-15.0.3.min.js
+var markdownScript []byte
+
 func (a App) Handler() http.Handler {
 	mux := http.NewServeMux()
 	ui, _ := json.Marshal(map[string]int64{
@@ -94,6 +97,9 @@ func (a App) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/html;charset=utf-8", html) })
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", clientScript) })
 	mux.HandleFunc("GET /flow.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", flowScript) })
+	mux.HandleFunc("GET /markdown-it.js", func(w http.ResponseWriter, r *http.Request) {
+		serve(w, "text/javascript;charset=utf-8", markdownScript)
+	})
 	mux.HandleFunc("GET /styles.css", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/css;charset=utf-8", styles) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.Ping(r.Context()); err != nil {

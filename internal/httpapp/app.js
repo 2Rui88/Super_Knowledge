@@ -258,6 +258,7 @@ async function showSource(reference, references = [reference], inline = element(
   const preview = element("source-worksheet");
   const position = element("source-position");
   const download = element("source-download");
+  const excerpt = element("source-excerpt");
   const sourceBody = element("source-body");
   const tabs = element("source-tabs");
   const sourceIndex = Math.max(0, references.findIndex(item => item.id === reference.id));
@@ -267,11 +268,11 @@ async function showSource(reference, references = [reference], inline = element(
     inline.hidden = true;
   }
   clearSourceURL();
-  element("source-title").textContent = reference.title || "原文片段";
+  element("source-title").textContent = reference.title || "原文出处";
   element("source-index").textContent = "第 " + (sourceIndex + 1) + " 条，共 " + references.length + " 条";
   position.textContent = "正在加载原文…";
   sourceBody.textContent = "";
-  element("source-excerpt-title").hidden = true;
+  excerpt.hidden = true;
   preview.replaceChildren();
   download.hidden = true;
   download.onclick = null;
@@ -298,8 +299,12 @@ async function showSource(reference, references = [reference], inline = element(
     const source = await (await request(path)).json();
     if (!current()) return;
     element("source-title").textContent = source.title || reference.title;
-    element("source-excerpt-title").hidden = !source.content;
-    renderSourceExcerpt(sourceBody, source.content, source.citation_nodes);
+    const showExcerpt = () => {
+      if (!source.content) return;
+      renderSourceExcerpt(sourceBody, source.content, source.citation_nodes);
+      excerpt.hidden = false;
+    };
+    if (!source.word?.figure_id) showExcerpt();
     position.textContent = source.sheet
       ? "工作表「" + source.sheet + "」 · 第 " + (source.rows || []).join("、") + " 行"
       : (source.section ? source.section + " · " : "") + "原文第 " + source.start_line + "–" + source.end_line + " 行";
@@ -365,6 +370,7 @@ async function showSource(reference, references = [reference], inline = element(
       if (word.figure_id) {
         const meta = await (await request(path + "?view=figure")).json();
         if (!current()) return;
+        if (meta.figure?.kind !== "visio" && !meta.flow) showExcerpt();
         if (meta.figure?.caption) position.textContent += " · " + meta.figure.caption;
         let original = null;
         if (meta.available) {
@@ -464,33 +470,76 @@ function renderWorksheet(target, records) {
   target.replaceChildren(table);
 }
 
-function renderAnswer(target, text, citations, inline) {
-  const byHandle = new Map(citations.map((item, index) => [item.handle, [item, index + 1]]));
-  target.replaceChildren();
-  let after = 0;
-  for (const match of text.matchAll(/<ref id="(chunk:\/\/[0-9]+)"\/>/g)) {
-    target.append(text.slice(after, match.index));
-    const entry = byHandle.get(match[1]);
-    if (entry) {
-      const [reference, index] = entry;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "citation-button";
-      button.dataset.citationId = reference.id;
-      button.textContent = String(index);
-      button.title = reference.title;
-      button.setAttribute("aria-label", "引用 " + index + "，" + (reference.title || "打开原文"));
-      button.addEventListener("click", () => showSource(reference, citations, inline));
-      target.append(button);
+const answerMarkdown = window.markdownit({ html: false, breaks: true });
+const eastAsianLetter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const openingPunctuation = /[\p{Ps}\p{Pi}"']/u;
+const closingPunctuation = /[\p{Pe}\p{Pf}"'。！？：；，、]/u;
+
+// Allow bold CJK phrases with adjacent quotes, such as 按**「正文」**执行.
+answerMarkdown.inline.State = class extends answerMarkdown.inline.State {
+  scanDelims(start, canSplitWord) {
+    const delimiter = super.scanDelims(start, canSplitWord);
+    if (this.src[start] === "*" && delimiter.length >= 2) {
+      const before = this.src[start - 1] || "";
+      const after = this.src[start + delimiter.length] || "";
+      if (eastAsianLetter.test(before) && openingPunctuation.test(after)) delimiter.can_open = true;
+      if (closingPunctuation.test(before) && eastAsianLetter.test(after)) delimiter.can_close = true;
     }
-    after = match.index + match[0].length;
+    return delimiter;
   }
-  target.append(text.slice(after));
+};
+
+answerMarkdown.inline.ruler.before("autolink", "answer_reference", (state, silent) => {
+  if (!state.src.startsWith('<ref id="', state.pos)) return false;
+  const match = /^<ref id="(chunk:\/\/[0-9]+)"\/>/.exec(state.src.slice(state.pos, state.posMax));
+  if (!match) return false;
+  if (!silent) state.push("answer_reference", "", 0).content = match[1];
+  state.pos += match[0].length;
+  return true;
+});
+answerMarkdown.renderer.rules.answer_reference = (tokens, index) =>
+  `<span data-answer-reference="${tokens[index].content}"></span>`;
+answerMarkdown.renderer.rules.image = (tokens, index) => answerMarkdown.utils.escapeHtml(tokens[index].content);
+answerMarkdown.renderer.rules.table_open = () => '<div class="answer-table"><table>\n';
+answerMarkdown.renderer.rules.table_close = () => "</table></div>\n";
+answerMarkdown.renderer.rules.text = (tokens, index, _options, env) => {
+  const text = tokens[index].content;
+  return answerMarkdown.utils.escapeHtml(env.streaming ? text.replace(/\*{2,}/g, "") : text);
+};
+
+function renderAnswer(target, text, citations, inline, streaming = false) {
+  const byHandle = new Map(citations.map((item, index) => [item.handle, [item, index + 1]]));
+  // The parser escapes raw HTML and filters unsafe link destinations.
+  target.innerHTML = answerMarkdown.render(text, { streaming });
+  for (const placeholder of target.querySelectorAll("[data-answer-reference]")) {
+    const entry = byHandle.get(placeholder.dataset.answerReference);
+    if (!entry) {
+      placeholder.remove();
+      continue;
+    }
+    const [reference, index] = entry;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "citation-button";
+    button.dataset.citationId = reference.id;
+    button.textContent = String(index);
+    button.title = reference.title;
+    button.setAttribute("aria-label", "引用 " + index + "，" + (reference.title || "打开原文"));
+    button.addEventListener("click", () => showSource(reference, citations, inline));
+    // Keep the citation operable when the model places it inside a Markdown link.
+    const link = placeholder.closest("a");
+    if (link) {
+      link.after(button);
+      placeholder.remove();
+    } else {
+      placeholder.replaceWith(button);
+    }
+  }
 }
 
-function showAnswer(text, citations) {
+function showAnswer(text, citations, streaming = false) {
   const inline = element("inline-source");
-  renderAnswer(element("answer"), text, citations, inline);
+  renderAnswer(element("answer"), text, citations, inline, streaming);
   const sources = element("answer-sources");
   sources.hidden = !citations.length;
   sources.replaceChildren();
@@ -567,7 +616,7 @@ async function stream(state) {
 function update(state, kind, data) {
   if (kind === "answer_delta") {
     state.text += data.text;
-    showAnswer(state.text, []);
+    showAnswer(state.text, [], true);
   } else if (kind === "answer_reset") {
     state.text = "";
     showAnswer("", []);

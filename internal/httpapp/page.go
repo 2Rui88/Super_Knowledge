@@ -111,11 +111,14 @@ var html = []byte(`<!doctype html>
     <nav id="source-tabs" class="source-tabs" aria-label="切换引用" hidden></nav>
     <h3 id="source-title"></h3><p id="source-position"></p>
     <div id="source-worksheet"></div>
-    <h4 id="source-excerpt-title">原文片段</h4><div id="source-body"></div>
+    <section id="source-excerpt" hidden aria-labelledby="source-excerpt-title">
+      <h4 id="source-excerpt-title">原文片段</h4><div id="source-body"></div>
+    </section>
   </div>
   <footer class="source-footer"><button id="source-download" type="button" hidden>下载原文</button></footer>
 </dialog>
 <script src="/flow.js" defer></script>
+<script src="/markdown-it.js" defer></script>
 <script src="/app.js" defer></script>
 </html>
 `)
