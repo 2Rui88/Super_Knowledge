@@ -1,9 +1,8 @@
-# Super Knowledge
+<h1 align="center">Super Knowledge</h1>
 
 <p align="center">
-  <a href="README.en.md"><kbd>English</kbd></a>
-  &nbsp;
-  <a href="README.md"><kbd>简体中文</kbd></a>
+  <a href="README.en.md"><img src="docs/badges/readme-en.svg" alt="English (current language)"></a>
+  <a href="README.md"><img src="docs/badges/readme-zh-cn.svg" alt="简体中文"></a>
 </p>
 
 **Ask what happens next in a flowchart. Click a citation to see the exact arrow on the original diagram.**

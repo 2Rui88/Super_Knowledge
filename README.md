@@ -1,9 +1,8 @@
-# Super Knowledge
+<h1 align="center">Super Knowledge</h1>
 
 <p align="center">
-  <a href="README.en.md"><kbd>English</kbd></a>
-  &nbsp;
-  <a href="README.md"><kbd>简体中文</kbd></a>
+  <a href="README.en.md"><img src="docs/badges/readme-en.svg" alt="English"></a>
+  <a href="README.md"><img src="docs/badges/readme-zh-cn.svg" alt="简体中文（当前语言）"></a>
 </p>
 
 **流程图有几十个步骤，问一句，就能顺着答案回到原图，核对该走哪条箭头。**
