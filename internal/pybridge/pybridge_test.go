@@ -23,6 +23,7 @@ func remote(t testing.TB, answer func(pybridgetest.Request) pybridgetest.Reply, 
 		options.Timeout = 10 * time.Second
 	}
 	options.ReadyTimeout = options.Timeout
+	options.ReadyPoll = 50 * time.Millisecond
 	link, err := pybridge.Open("docreader", options, pybridge.Local{}, exits)
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +53,7 @@ func TestTheServiceReceivesTheCallAndItsReplyComesBack(t *testing.T) {
 	if err != nil || string(reply) != `{"version":"word-units-v1"}` {
 		t.Fatalf("reply %q: %v", reply, err)
 	}
-	if !link.Remote() || received.Method != "POST" || received.Path != "/word/parse" ||
+	if received.Method != "POST" || received.Path != "/word/parse" ||
 		received.Query.Get("budget") != "800" || string(received.Body) != "docx" || received.Token != "Bearer t0k3n" {
 		t.Fatalf("the request was not carried as given: %+v", received)
 	}
@@ -122,7 +123,7 @@ func TestCheckWaitsForTheServiceAndHandsOverItsInfo(t *testing.T) {
 func TestCheckGivesUpWhenTheServiceNeverAnswers(t *testing.T) {
 	service := pybridgetest.NewService(t, func(pybridgetest.Request) pybridgetest.Reply { return pybridgetest.Reply{} })
 	service.SetHealthy(false)
-	link, err := pybridge.Open("docreader", pybridge.Options{URL: service.URL, Timeout: time.Second, ReadyTimeout: 150 * time.Millisecond},
+	link, err := pybridge.Open("docreader", pybridge.Options{URL: service.URL, Timeout: time.Second, ReadyTimeout: 150 * time.Millisecond, ReadyPoll: 50 * time.Millisecond},
 		pybridge.Local{}, exits)
 	if err != nil {
 		t.Fatal(err)
@@ -136,9 +137,6 @@ func TestCheckGivesUpWhenTheServiceNeverAnswers(t *testing.T) {
 
 func TestTheCommandLineReadsStdinAndItsArguments(t *testing.T) {
 	link := local(t, pybridge.Options{})
-	if link.Remote() {
-		t.Fatal("a link without a URL starts the package as a subprocess")
-	}
 	if err := link.Check(context.Background(), func([]byte) error { return errors.New("must not be called") }); err != nil {
 		t.Fatalf("a subprocess has nothing to wait for: %v", err)
 	}

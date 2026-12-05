@@ -39,7 +39,7 @@ func TestExcelUploadSearchAndCitation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.knowledge.Ingest(e.ctx, e.principal.Tenant, kb.Document{
+	if _, err := e.publish(t, e.knowledge, e.principal.Tenant, kb.Document{
 		ID: "orders", Library: "operations", Title: filename,
 		Workbook: &kb.Workbook{Filename: filename, Content: original},
 	}); !errors.Is(err, kb.ErrWorkbookIndexes) {
@@ -165,7 +165,7 @@ func TestExcelUploadSearchAndCitation(t *testing.T) {
 	updated := updateWorkbookAmount(t, original)
 	broken := e.knowledge
 	broken.Embedder = failingEmbedder{}
-	if _, err := broken.Ingest(e.ctx, e.principal.Tenant, kb.Document{
+	if _, err := e.publish(t, broken, e.principal.Tenant, kb.Document{
 		ID: "orders", Library: "product", Title: filename,
 		Workbook: &kb.Workbook{Filename: filename, Content: updated},
 	}); err == nil {

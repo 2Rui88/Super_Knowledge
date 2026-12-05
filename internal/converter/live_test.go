@@ -39,7 +39,7 @@ func TestTheRealServiceReportsAMissingLibreOffice(t *testing.T) {
 	python, root := livePython(t)
 	address := pybridgetest.StartService(t, python, root, "converter.server", pybridgetest.FreePort(t),
 		"CONVERTER_SOFFICE="+filepath.Join(root, "no-such-soffice"))
-	c, err := converter.New(pybridge.Options{URL: address, Timeout: time.Minute, ReadyTimeout: time.Minute}, pybridge.Local{})
+	c, err := converter.New(pybridge.Options{URL: address, Timeout: time.Minute, ReadyTimeout: time.Minute, ReadyPoll: 50 * time.Millisecond}, pybridge.Local{})
 	if err != nil {
 		t.Fatal(err)
 	}

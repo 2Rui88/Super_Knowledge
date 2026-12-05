@@ -55,34 +55,6 @@ type Prepared struct {
 	Entries  []IndexEntry
 }
 
-func (s Service) Ingest(ctx context.Context, tenant string, document Document) (IngestResult, error) {
-	prepared, err := s.Prepare(ctx, tenant, document)
-	if err != nil {
-		return IngestResult{}, err
-	}
-	if err := s.Repository.Publish(ctx, tenant, prepared.Document, prepared.Result.Version, prepared.Model, prepared.Chunks, prepared.Entries); err != nil {
-		return IngestResult{}, err
-	}
-	result := prepared.Result
-	version := result.Version
-	if result.Word != nil {
-		if s.FlowSink != nil {
-			var ready []WordFlow
-			for _, flow := range result.Word.Flows {
-				if flow.Status == "parsed" {
-					ready = append(ready, flow)
-				}
-			}
-			if len(ready) > 0 {
-				if err := s.FlowSink.PublishWordFlows(ctx, tenant, DocumentRef{Library: document.Library, Document: document.ID, Version: version}, ready); err != nil {
-					result.Word.Warnings = append(result.Word.Warnings, "Visio 流程图发布失败")
-				}
-			}
-		}
-	}
-	return result, nil
-}
-
 func (s Service) Prepare(ctx context.Context, tenant string, document Document) (Prepared, error) {
 	if document.ID == "" || document.Library == "" || document.Word == nil && strings.TrimSpace(document.Title) == "" {
 		return Prepared{}, errors.New("document id, library and title are required")

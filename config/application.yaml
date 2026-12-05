@@ -11,6 +11,7 @@ http:
   shutdown_timeout: 5s
   stream_poll: 180ms
   stream_heartbeat: 10s
+  probe_timeout: 2s
   browser:
     ingestion_poll: 1500ms
     stream_poll: 400ms
@@ -43,12 +44,14 @@ services:
     timeout: 3m
     # 启动时等待服务就绪的时间。
     ready_timeout: 60s
+    ready_poll: 500ms
   converter:
     url: ""
     # 等待一次转换的最长时间。要长于 converter 自己的转换时限（默认 300 秒）加上终止宽限，
     # 转换超时时才能收到服务明确的答复，而不是在这里先断开。
     timeout: 6m
     ready_timeout: 60s
+    ready_poll: 500ms
 
 models:
   chat:
@@ -103,6 +106,12 @@ knowledge:
   word_table_timeout: 20s
   # 解析一份 Excel 工作簿的时限。
   excel_parse_timeout: 45s
+  seed_poll: 250ms
+  pdf:
+    chunk_runes: 512
+    overlap_runes: 80
+    embedding_runes: 512
+    embedding_batch: 8
 
 memory:
   recent_count: 200

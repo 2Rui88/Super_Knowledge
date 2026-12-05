@@ -22,9 +22,6 @@ func Open(pkg string, service Options, local Local, exits map[int]string) (*Link
 	return &Link{service: remote}, nil
 }
 
-// Remote reports whether a service takes the calls. A subprocess keeps no state between them.
-func (l *Link) Remote() bool { return l.service != nil }
-
 // Do carries one call to the helper and returns its whole reply.
 func (l *Link) Do(ctx context.Context, call Call) ([]byte, error) {
 	if l.service != nil {

@@ -108,7 +108,7 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 	cache := redis.NewClient(options)
 	knowledgeStore := postgres.Knowledge{Pool: pool}
 	knowledge := kb.Service{Repository: knowledgeStore, Embedder: embeddings, Settings: settings.Knowledge,
-		DocReader: reader, WordParser: reader, WordConverter: docConverter, FigureDescriber: vision}
+		DocReader: reader, WordParser: reader, FigureDescriber: vision}
 	runs := postgres.Runs{Pool: pool}
 	history := memory.Store{History: runs, Settings: settings.Memory, Cache: rediscache.Cache{Client: cache,
 		Timeout: settings.Redis.OperationTimeout, HistoryTTL: settings.Redis.HistoryTTL, SummaryTTL: settings.Redis.SummaryTTL}}
@@ -116,7 +116,7 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 	if v := settings.Models.Vision; v.Name != "" {
 		pdf.Vision = provider.Client{BaseURL: v.BaseURL, APIKey: v.APIKey, ChatModel: v.Name, ExtraBody: v.ExtraBody, HTTP: &http.Client{Timeout: v.Timeout}}
 	}
-	imports := ingestion.Service{Queue: queue, Knowledge: knowledge, Store: knowledgeStore, PDF: pdf}
+	imports := ingestion.Service{Queue: queue, Knowledge: knowledge, Store: knowledgeStore, PDF: pdf, Converter: docConverter}
 	imports.Register()
 	principal := run.Key{Tenant: settings.Identity.Tenant, Actor: settings.Identity.Actor, Agent: settings.Identity.Agent}
 	chatWorker := worker.Worker{Queue: queue, Runs: runs, Executor: agent.Engine{Chat: chat, Knowledge: knowledge, History: history, Recorder: runs, Settings: settings.Agent},

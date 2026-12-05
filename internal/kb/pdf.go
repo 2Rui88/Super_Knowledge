@@ -70,7 +70,27 @@ type PDFPipeline struct {
 	Embedder Embedder
 }
 
-func (p PDFPipeline) Process(ctx context.Context, t PDFTask) (PDFOutput, error) {
+type PDFSettings struct {
+	ChunkRunes     int `yaml:"chunk_runes" json:"chunk_runes"`
+	OverlapRunes   int `yaml:"overlap_runes" json:"overlap_runes"`
+	EmbeddingRunes int `yaml:"embedding_runes" json:"embedding_runes"`
+	EmbeddingBatch int `yaml:"embedding_batch" json:"embedding_batch"`
+}
+
+// LegacyPDFSettings describes versions and pending uploads created before settings were recorded.
+func LegacyPDFSettings() PDFSettings {
+	return PDFSettings{ChunkRunes: 512, OverlapRunes: 80, EmbeddingRunes: 512, EmbeddingBatch: 8}
+}
+
+func (s PDFSettings) LayoutSuffix() string {
+	legacy := LegacyPDFSettings()
+	if s.ChunkRunes == legacy.ChunkRunes && s.OverlapRunes == legacy.OverlapRunes && s.EmbeddingRunes == legacy.EmbeddingRunes {
+		return ""
+	}
+	return fmt.Sprintf("-c%d-o%d-e%d", s.ChunkRunes, s.OverlapRunes, s.EmbeddingRunes)
+}
+
+func (p PDFPipeline) Process(ctx context.Context, t PDFTask, settings PDFSettings) (PDFOutput, error) {
 	var out PDFOutput
 	if t.Kind == "page" {
 		page, err := p.Reader.ReadPDFPage(ctx, t.Data, t.Page)
@@ -78,7 +98,7 @@ func (p PDFPipeline) Process(ctx context.Context, t PDFTask) (PDFOutput, error) 
 			return out, err
 		}
 		out.Pages, out.Assets = page.Pages, page.Assets
-		out.Pieces = pdfPagePieces(page.Blocks, t.Page)
+		out.Pieces = pdfPagePieces(page.Blocks, t.Page, settings.ChunkRunes, settings.OverlapRunes)
 	} else {
 		recognized, err := p.Vision.RecognizePDF(ctx, t.Data, t.Kind)
 		if err != nil {
@@ -100,10 +120,10 @@ func (p PDFPipeline) Process(ctx context.Context, t PDFTask) (PDFOutput, error) 
 		piece := &out.Pieces[i]
 		// A whole-page OCR result can exceed a single embedding input. Keep every
 		// character searchable and combine window vectors for the page-level hit.
-		windows := pdfWindows(piece.Body, 512, 0)
+		windows := pdfWindows(piece.Body, settings.EmbeddingRunes, 0)
 		vector := make([]float32, Dimensions)
-		for start := 0; start < len(windows); start += 8 {
-			batch := windows[start:min(start+8, len(windows))]
+		for start := 0; start < len(windows); start += settings.EmbeddingBatch {
+			batch := windows[start:min(start+settings.EmbeddingBatch, len(windows))]
 			vectors, err := p.Embedder.Embed(ctx, batch)
 			if err != nil {
 				return out, err

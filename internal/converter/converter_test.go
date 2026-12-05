@@ -104,7 +104,7 @@ func TestCheckNamesBothProtocols(t *testing.T) {
 	service := pybridgetest.NewService(t, func(pybridgetest.Request) pybridgetest.Reply {
 		return pybridgetest.Reply{Body: []byte(`{"service":"converter-v0","available":false}`)}
 	})
-	c, _ := converter.New(pybridge.Options{URL: service.URL, Timeout: time.Second, ReadyTimeout: time.Second}, pybridge.Local{})
+	c, _ := converter.New(pybridge.Options{URL: service.URL, Timeout: time.Second, ReadyTimeout: time.Second, ReadyPoll: 50 * time.Millisecond}, pybridge.Local{})
 	if err := c.Check(context.Background()); !errors.Is(err, pybridge.ErrUnavailable) || !strings.Contains(err.Error(), converter.Service) {
 		t.Fatalf("check against another protocol: %v", err)
 	}

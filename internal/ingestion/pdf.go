@@ -34,7 +34,8 @@ func (s Service) UploadPDF(ctx context.Context, tenant, library, name string, da
 		return Status{}, kb.ErrInvalidPDF
 	}
 	doc := kb.Document{ID: fmt.Sprintf("pdf-file-%x", sha256.Sum256([]byte(name))), Library: library, Title: name}
-	return s.upload(ctx, tenant, source{Document: doc, Type: "pdf", Filename: name, Bytes: data}, "")
+	settings := s.Knowledge.Settings.PDF
+	return s.upload(ctx, tenant, source{Document: doc, Type: "pdf", Filename: name, Bytes: data, PDF: &settings}, "")
 }
 
 func (s Service) stagePDFRetry(ctx context.Context, tx pgx.Tx, up source, prior jobs.Job) error {
@@ -58,8 +59,8 @@ func (s Service) startPDF(ctx context.Context, j jobs.Job, up source) (jobs.Outc
 	if retry != "" {
 		return s.retryPDF(ctx, j, up, retry)
 	}
-	v := pdfVersion{id: up.ID, hash: "pdf-v2-" + fmt.Sprintf("%x", sha256.Sum256(up.Bytes))}
-	out, err := s.PDF.Process(ctx, kb.PDFTask{Kind: "page", Page: 1, Data: up.Bytes, Model: model})
+	v := pdfVersion{id: up.ID, hash: fmt.Sprintf("pdf-v2-%x%s", sha256.Sum256(up.Bytes), up.PDF.LayoutSuffix())}
+	out, err := s.PDF.Process(ctx, kb.PDFTask{Kind: "page", Page: 1, Data: up.Bytes, Model: model}, *up.PDF)
 	if err != nil {
 		return jobs.Outcome{}, classified(err)
 	}
@@ -132,7 +133,7 @@ func (s Service) pdfPage(ctx context.Context, j jobs.Job) (jobs.Outcome, error) 
 	if err != nil {
 		return jobs.Outcome{}, err
 	}
-	out, err := s.PDF.Process(ctx, kb.PDFTask{Kind: "page", Page: p.Page, Data: in.up.Bytes, Model: in.model})
+	out, err := s.PDF.Process(ctx, kb.PDFTask{Kind: "page", Page: p.Page, Data: in.up.Bytes, Model: in.model}, *in.up.PDF)
 	if err != nil {
 		return jobs.Outcome{}, classified(err)
 	}
@@ -185,7 +186,7 @@ func (s Service) pdfVision(ctx context.Context, j jobs.Job) (jobs.Outcome, error
 		return jobs.Outcome{}, err
 	}
 	copy(t.Box[:], box)
-	out, err := s.PDF.Process(ctx, t)
+	out, err := s.PDF.Process(ctx, t, *in.up.PDF)
 	if err != nil {
 		return jobs.Outcome{}, classified(err)
 	}

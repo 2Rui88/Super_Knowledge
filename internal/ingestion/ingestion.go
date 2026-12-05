@@ -22,17 +22,24 @@ type Service struct {
 	Knowledge kb.Service
 	Store     postgres.Knowledge
 	PDF       kb.PDFPipeline
+	Converter kb.WordConverter
 }
 
 type source struct {
 	kb.Document
-	ID       string `json:"-"`
-	Type     string `json:"-"`
-	Filename string `json:"-"`
-	Header   int    `json:"-"`
-	Bytes    []byte `json:"-"`
-	DOCX     []byte `json:"-"`
-	Hash     string `json:"-"`
+	ID       string          `json:"-"`
+	Type     string          `json:"-"`
+	Filename string          `json:"-"`
+	Header   int             `json:"-"`
+	Bytes    []byte          `json:"-"`
+	DOCX     []byte          `json:"-"`
+	Hash     string          `json:"-"`
+	PDF      *kb.PDFSettings `json:"-"`
+}
+
+type uploadMetadata struct {
+	kb.Document
+	PDF *kb.PDFSettings `json:"pdf_settings,omitempty"`
 }
 
 type payload struct {
@@ -67,7 +74,7 @@ func (s Service) Ingest(ctx context.Context, tenant string, doc kb.Document) (kb
 	if err != nil {
 		return kb.IngestResult{}, err
 	}
-	ticker := time.NewTicker(250 * time.Millisecond)
+	ticker := time.NewTicker(s.Knowledge.Settings.SeedPoll)
 	defer ticker.Stop()
 	for {
 		if status.State == "done" {
@@ -134,6 +141,15 @@ func (s Service) upload(ctx context.Context, tenant string, up source, expectedR
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%s\x00%s\x00%d\x00%s\x00", up.Type, up.Filename, up.Header, meta)
 	hash.Write(up.Bytes)
+	if up.PDF != nil {
+		if suffix := up.PDF.LayoutSuffix(); suffix != "" {
+			fmt.Fprintf(hash, "\x00layout=%s", suffix)
+		}
+		meta, err = json.Marshal(uploadMetadata{Document: up.Document, PDF: up.PDF})
+		if err != nil {
+			return Status{}, err
+		}
+	}
 	up.Hash = fmt.Sprintf("%x", hash.Sum(nil))
 	target := up.Library + "/" + up.Document.ID
 	var root jobs.Job
@@ -219,8 +235,16 @@ func (s Service) load(ctx context.Context, q interface {
 	if err != nil {
 		return up, err
 	}
-	err = json.Unmarshal(meta, &up.Document)
-	return up, err
+	var metadata uploadMetadata
+	if err := json.Unmarshal(meta, &metadata); err != nil {
+		return up, err
+	}
+	up.Document, up.PDF = metadata.Document, metadata.PDF
+	if up.Type == "pdf" && up.PDF == nil {
+		legacy := kb.LegacyPDFSettings()
+		up.PDF = &legacy
+	}
+	return up, nil
 }
 
 func (s Service) Get(ctx context.Context, tenant, library, id string) (Status, error) {
@@ -404,7 +428,10 @@ func (s Service) convert(ctx context.Context, j jobs.Job) (jobs.Outcome, error) 
 	if err != nil {
 		return jobs.Outcome{}, err
 	}
-	docx, err := s.Knowledge.WordConverter.Convert(ctx, up.Bytes)
+	if s.Converter == nil {
+		return jobs.Outcome{}, kb.ErrWordUnavailable
+	}
+	docx, err := s.Converter.Convert(ctx, up.Bytes)
 	if err != nil {
 		return jobs.Outcome{}, classified(err)
 	}

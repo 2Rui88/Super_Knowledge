@@ -140,7 +140,7 @@ func TestWordUploadSearchAndCitation(t *testing.T) {
 	}
 	noVision := e.knowledge
 	noVision.FigureDescriber = nil
-	without, err := noVision.Ingest(e.ctx, e.principal.Tenant, kb.Document{ID: "report", Library: "product",
+	without, err := e.publish(t, noVision, e.principal.Tenant, kb.Document{ID: "report", Library: "product",
 		Word: &kb.WordFile{Filename: "sample.docx", Content: original}})
 	if err != nil || without.Word == nil || len(without.Word.Warnings) != 1 {
 		t.Fatalf("Word without vision must still publish its text and tables: %+v %v", without, err)

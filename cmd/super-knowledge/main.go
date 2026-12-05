@@ -6,11 +6,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"superknowledge/config"
 	"superknowledge/internal/bootstrap"
@@ -56,12 +56,26 @@ func execute(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected command arguments")
 	}
+	settings, err := config.Load(*settingsPath)
+	if err != nil {
+		return err
+	}
 	if command == "healthcheck" {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:8090/healthz", nil)
+		host, port, err := net.SplitHostPort(settings.HTTP.Address)
 		if err != nil {
 			return err
 		}
-		client := http.Client{Timeout: 2 * time.Second}
+		switch host {
+		case "", "0.0.0.0":
+			host = "127.0.0.1"
+		case "::":
+			host = "::1"
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/healthz", nil)
+		if err != nil {
+			return err
+		}
+		client := http.Client{Timeout: settings.HTTP.ProbeTimeout}
 		response, err := client.Do(req)
 		if err != nil {
 			return err
@@ -73,10 +87,6 @@ func execute(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	settings, err := config.Load(*settingsPath)
-	if err != nil {
-		return err
-	}
 	app, err := bootstrap.Open(ctx, settings)
 	if err != nil {
 		return err

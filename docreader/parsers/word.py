@@ -736,11 +736,6 @@ def open_docx(payload):
     return doc
 
 
-def parse_document(payload, budget=800, doc_title=''):
-    """docx 字节 → 单元 dict。"""
-    return build_units(open_docx(payload), budget, doc_title)
-
-
 def table_structure(doc, table_id):
     """第 table_id 张顶层表的结构，给引用回看用：headers / grid / cells（带合并信息）/ markdown。"""
     trs, n = None, 0

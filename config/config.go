@@ -46,6 +46,7 @@ type HTTP struct {
 	ShutdownTimeout   time.Duration           `yaml:"shutdown_timeout"`
 	StreamPoll        time.Duration           `yaml:"stream_poll"`
 	StreamHeartbeat   time.Duration           `yaml:"stream_heartbeat"`
+	ProbeTimeout      time.Duration           `yaml:"probe_timeout"`
 	Browser           httpapp.BrowserSettings `yaml:"browser"`
 }
 
@@ -266,15 +267,18 @@ func (s Settings) Validate() error {
 	}{
 		{"http.read_header_timeout", s.HTTP.ReadHeaderTimeout}, {"http.idle_timeout", s.HTTP.IdleTimeout},
 		{"http.shutdown_timeout", s.HTTP.ShutdownTimeout}, {"http.stream_poll", s.HTTP.StreamPoll},
+		{"http.probe_timeout", s.HTTP.ProbeTimeout},
 		{"http.stream_heartbeat", s.HTTP.StreamHeartbeat}, {"database.setup_timeout", s.Database.SetupTimeout},
 		{"redis.operation_timeout", s.Redis.OperationTimeout}, {"models.chat.timeout", s.Models.Chat.Timeout},
 		{"models.embedding.timeout", s.Models.Embedding.Timeout}, {"models.vision.timeout", s.Models.Vision.Timeout}, {"agent.tool_timeout", s.Agent.ToolTimeout},
 		{"services.docreader.timeout", s.Services.Docreader.Timeout}, {"services.docreader.ready_timeout", s.Services.Docreader.ReadyTimeout},
 		{"services.converter.timeout", s.Services.Converter.Timeout}, {"services.converter.ready_timeout", s.Services.Converter.ReadyTimeout},
+		{"services.docreader.ready_poll", s.Services.Docreader.ReadyPoll}, {"services.converter.ready_poll", s.Services.Converter.ReadyPoll},
 		{"services.grace", s.Services.Grace},
 		{"knowledge.word_image_timeout", s.Knowledge.WordImageTimeout}, {"knowledge.word_parse_timeout", s.Knowledge.WordParseTimeout},
 		{"knowledge.word_image_budget", s.Knowledge.WordImageBudget}, {"knowledge.word_table_timeout", s.Knowledge.WordTableTimeout},
 		{"knowledge.excel_parse_timeout", s.Knowledge.ExcelParseTimeout},
+		{"knowledge.seed_poll", s.Knowledge.SeedPoll},
 	} {
 		if field.value <= 0 {
 			return fmt.Errorf("%s must be a positive duration", field.name)
@@ -293,6 +297,11 @@ func (s Settings) Validate() error {
 		return errors.New("invalid agent round, token or tool output limits")
 	}
 	k, m := s.Knowledge, s.Memory
+	pdf := k.PDF
+	if pdf.ChunkRunes < 1 || pdf.OverlapRunes < 0 || pdf.OverlapRunes >= pdf.ChunkRunes ||
+		pdf.EmbeddingRunes < 1 || pdf.EmbeddingBatch < 1 {
+		return errors.New("invalid knowledge.pdf chunking or embedding settings")
+	}
 	if k.DefaultLimit < 1 || k.DefaultLimit > 30 || k.Matches < 1 || k.Matches > 500 ||
 		k.RecallMultiplier < 1 || k.RecallMultiplier > 500 || k.RecallLimit < 1 || k.RecallLimit > 500 ||
 		k.GroupConcurrency < 1 || k.ChunkRunes < 1 || k.EmbeddingBatch < 1 || k.WordMaxImages < 1 ||

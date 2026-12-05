@@ -152,10 +152,6 @@ type FigureDescriber interface {
 	DescribeFigure(context.Context, FigureInput) (FigureDescription, error)
 }
 
-type FlowSink interface {
-	PublishWordFlows(context.Context, string, DocumentRef, []WordFlow) error
-}
-
 func IsWord(filename string) bool {
 	return strings.EqualFold(path.Ext(filename), ".doc") || strings.EqualFold(path.Ext(filename), ".docx")
 }
@@ -185,14 +181,7 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 		return doc, ParsedWord{}, ErrWordUnavailable
 	}
 	if len(file.DOCX) == 0 && IsLegacyWord(file.Content) {
-		if s.WordConverter == nil {
-			return doc, ParsedWord{}, ErrWordUnavailable
-		}
-		converted, err := s.WordConverter.Convert(ctx, file.Content)
-		if err != nil {
-			return doc, ParsedWord{}, err
-		}
-		file.DOCX = converted
+		return doc, ParsedWord{}, fmt.Errorf("%w: legacy Word input requires a converted DOCX", ErrWordUnavailable)
 	}
 	parseCtx, cancel := context.WithTimeout(ctx, s.Settings.WordParseTimeout)
 	defer cancel()

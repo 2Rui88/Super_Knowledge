@@ -28,7 +28,7 @@ func walkPDFWindows(text []rune, size, overlap int, emit func(int, int, string))
 		start = max(start+1, end-overlap)
 	}
 }
-func pdfPagePieces(blocks []PDFBlock, page int) []PDFPiece {
+func pdfPagePieces(blocks []PDFBlock, page, size, overlap int) []PDFPiece {
 	var parts []PDFPiece
 	appendBody := func(body, kind string, box [4]float64) {
 		parts = append(parts, PDFPiece{Body: body, Location: PDFLocation{page, kind, box}})
@@ -46,7 +46,7 @@ func pdfPagePieces(blocks []PDFBlock, page int) []PDFPiece {
 			n += 2
 		}
 		joined := strings.Join(bodies, "\n\n")
-		walkPDFWindows([]rune(joined), 512, 80, func(start, end int, body string) {
+		walkPDFWindows([]rune(joined), size, overlap, func(start, end int, body string) {
 			first := true
 			for i, b := range text {
 				if ends[i] <= start {
@@ -78,7 +78,7 @@ func pdfPagePieces(blocks []PDFBlock, page int) []PDFPiece {
 		}
 		body := prefix
 		for _, row := range b.Rows {
-			if body != prefix && len([]rune(body+"\n"+row+suffix)) > 512 {
+			if body != prefix && len([]rune(body+"\n"+row+suffix)) > size {
 				appendBody(body+suffix, "table", b.Box)
 				body = prefix
 			}

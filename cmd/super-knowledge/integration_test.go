@@ -122,7 +122,7 @@ func integrationEnv(t *testing.T) testEnv {
 func (e testEnv) seed(t *testing.T) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "testdata", "knowledge")
-	items, err := corpus.Ingest(e.ctx, e.knowledge, e.knowledge.Embedder.ID(), e.principal.Tenant, dir)
+	items, err := corpus.Ingest(e.ctx, directIngest{e.knowledge, postgres.Knowledge{Pool: e.sql.Pool}}, e.knowledge.Embedder.ID(), e.principal.Tenant, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestPostgresRetrieval(t *testing.T) {
 	old := dual.Results[0].Chunk
 	document := kb.Document{ID: "travel-policy", Library: "finance", Title: "差旅报销制度",
 		Markdown: "## 餐费\n\n餐费报销上限改为 550 元。", Tags: []string{"差旅"}}
-	published, err := e.knowledge.Ingest(e.ctx, scope.Tenant, document)
+	published, err := e.publish(t, e.knowledge, scope.Tenant, document)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,11 +225,11 @@ func TestPostgresRetrieval(t *testing.T) {
 	}
 	reconfigured := e.knowledge
 	reconfigured.Settings.ChunkRunes = 12
-	rechunked, err := reconfigured.Ingest(e.ctx, scope.Tenant, document)
+	rechunked, err := e.publish(t, reconfigured, scope.Tenant, document)
 	if err != nil || rechunked.Version == published.Version || rechunked.Chunks <= published.Chunks {
 		t.Fatalf("chunking configuration did not produce a distinct layout: %+v %v", rechunked, err)
 	}
-	restored, err := e.knowledge.Ingest(e.ctx, scope.Tenant, document)
+	restored, err := e.publish(t, e.knowledge, scope.Tenant, document)
 	if err != nil || restored != published {
 		t.Fatalf("returning to the original configuration changed the prior version: %+v %v", restored, err)
 	}

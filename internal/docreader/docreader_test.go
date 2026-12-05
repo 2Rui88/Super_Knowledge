@@ -33,7 +33,6 @@ type parser struct {
 	forget  bool // drop the held document before its next read
 	uploads int
 	reads   int
-	deletes int
 	last    string // path of the latest request
 }
 
@@ -47,11 +46,6 @@ func (p *parser) answer(r pybridgetest.Request) pybridgetest.Reply {
 		p.held = true
 		return pybridgetest.Reply{Body: []byte(fmt.Sprintf(`{"handle":%q,"pages":3,"version":"pdf-pages-v1"}`, handle()))}
 	case strings.HasPrefix(r.Path, "/documents/"):
-		if r.Method == "DELETE" {
-			p.deletes++
-			p.held = false
-			return pybridgetest.Reply{Status: 204}
-		}
 		p.reads++
 		if !p.held || p.forget {
 			p.forget, p.held = false, false
@@ -80,17 +74,17 @@ func (p *parser) lastPath() string {
 	return p.last
 }
 
-func (p *parser) counts() (uploads, reads, deletes int) {
+func (p *parser) counts() (uploads, reads int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.uploads, p.reads, p.deletes
+	return p.uploads, p.reads
 }
 
 func reader(t *testing.T, p *parser) (*docreader.Reader, *pybridgetest.Service) {
 	t.Helper()
 	service := pybridgetest.NewService(t, p.answer)
 	r, err := docreader.New(pybridge.Options{URL: service.URL, Token: "t0k3n", Timeout: 10 * time.Second,
-		ReadyTimeout: 10 * time.Second}, pybridge.Local{})
+		ReadyTimeout: 10 * time.Second, ReadyPoll: 50 * time.Millisecond}, pybridge.Local{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,14 +104,8 @@ func TestThePagesOfAPDFShareOneUpload(t *testing.T) {
 		}
 	}
 	// The service is asked first; only its 404 for a document it does not hold uploads the file.
-	if uploads, reads, _ := p.counts(); uploads != 1 || reads != 4 {
+	if uploads, reads := p.counts(); uploads != 1 || reads != 4 {
 		t.Fatalf("uploads %d, reads %d: the file must reach the service once", uploads, reads)
-	}
-	if err := r.ReleasePDF(context.Background(), pdf); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, deletes := p.counts(); deletes != 1 {
-		t.Fatalf("deletes %d", deletes)
 	}
 }
 
@@ -131,7 +119,7 @@ func TestADocumentTheServiceDroppedIsUploadedAgain(t *testing.T) {
 	if _, err := r.ReadPDFPage(context.Background(), pdf, 2); err != nil {
 		t.Fatal(err)
 	}
-	if uploads, _, _ := p.counts(); uploads != 2 {
+	if uploads, _ := p.counts(); uploads != 2 {
 		t.Fatalf("uploads %d: a dropped document must be uploaded again", uploads)
 	}
 	for _, request := range service.Requests() {
@@ -151,7 +139,7 @@ func TestAPreviewIsRenderedOnTheOpenDocument(t *testing.T) {
 	if err != nil || string(image) != "\xff\xd8\xff" || p.lastPath() != "/documents/"+handle()+"/preview" {
 		t.Fatalf("preview %x: %v (last path %s)", image, err, p.lastPath())
 	}
-	if uploads, _, _ := p.counts(); uploads != 1 {
+	if uploads, _ := p.counts(); uploads != 1 {
 		t.Fatalf("uploads %d", uploads)
 	}
 	for _, request := range service.Requests() {
@@ -205,7 +193,7 @@ func TestCheckNamesBothProtocols(t *testing.T) {
 	service := pybridgetest.NewService(t, func(pybridgetest.Request) pybridgetest.Reply {
 		return pybridgetest.Reply{Body: []byte(`{"service":"docreader-v0"}`)}
 	})
-	r, _ := docreader.New(pybridge.Options{URL: service.URL, Timeout: time.Second, ReadyTimeout: time.Second}, pybridge.Local{})
+	r, _ := docreader.New(pybridge.Options{URL: service.URL, Timeout: time.Second, ReadyTimeout: time.Second, ReadyPoll: 50 * time.Millisecond}, pybridge.Local{})
 	err := r.Check(context.Background())
 	if !errors.Is(err, pybridge.ErrUnavailable) || !strings.Contains(err.Error(), "docreader-v0") || !strings.Contains(err.Error(), docreader.Service) {
 		t.Fatalf("check against another protocol: %v", err)
@@ -287,9 +275,6 @@ func TestTheLocalPackageReadsTheSameDocuments(t *testing.T) {
 	}
 	if image, err := r.PreviewPDF(ctx, pdf, kb.PDFLocation{Page: 1}); err != nil || !strings.HasPrefix(string(image), "PREVIEW") {
 		t.Fatalf("preview %q: %v", image, err)
-	}
-	if err := r.ReleasePDF(ctx, pdf); err != nil {
-		t.Fatalf("a subprocess releases nothing: %v", err)
 	}
 	for _, tc := range []struct {
 		mode  string

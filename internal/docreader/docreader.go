@@ -35,8 +35,6 @@ const (
 // missing dependency. Anything else is an internal error.
 var exitCodes = map[int]string{1: "invalid_document", 2: "dependency_unavailable"}
 
-var errBadRequest = errors.New("invalid docreader request")
-
 // Reader parses documents. It implements kb.WorkbookParser and kb.WordParser.
 type Reader struct {
 	link *pybridge.Link
@@ -105,16 +103,6 @@ func (r *Reader) PreviewPDF(ctx context.Context, content []byte, location kb.PDF
 		Path: "/documents/" + handle(content) + "/preview", Body: body, Stdin: content,
 		Args: []string{"pdf-preview", string(body)}})
 	return image, pybridge.Report(err, kb.ErrInvalidPDF)
-}
-
-// ReleasePDF tells the service to drop a document the caller has finished reading. A later
-// read uploads it again. A subprocess holds nothing to release.
-func (r *Reader) ReleasePDF(ctx context.Context, content []byte) error {
-	if !r.link.Remote() {
-		return nil
-	}
-	_, err := r.link.Do(ctx, pybridge.Call{Method: http.MethodDelete, Path: "/documents/" + handle(content)})
-	return pybridge.Report(err, errBadRequest)
 }
 
 // withDocument performs a call on an open document. The service drops a document when its

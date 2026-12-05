@@ -37,9 +37,7 @@ type Service struct {
 	Settings        Settings
 	DocReader       WorkbookParser
 	WordParser      WordParser
-	WordConverter   WordConverter
 	FigureDescriber FigureDescriber
-	FlowSink        FlowSink
 }
 
 type Scope struct {
@@ -158,27 +156,29 @@ type Branch struct {
 }
 
 type Settings struct {
-	DefaultLimit     int           `yaml:"default_limit"`
-	Matches          int           `yaml:"matches"`
-	RecallMultiplier int           `yaml:"recall_multiplier"`
-	RecallLimit      int           `yaml:"recall_limit"`
-	GroupConcurrency int           `yaml:"group_concurrency"`
-	VectorThreshold  float64       `yaml:"vector_threshold"`
-	RRFConstant      float64       `yaml:"rrf_constant"`
-	VectorWeight     float64       `yaml:"vector_weight"`
-	KeywordWeight    float64       `yaml:"keyword_weight"`
-	MMRLambda        float64       `yaml:"mmr_lambda"`
-	ChunkRunes       int           `yaml:"chunk_runes"`
-	EmbeddingBatch   int           `yaml:"embedding_batch"`
-	WordChunkRunes   int           `yaml:"word_chunk_runes"`
-	WordOverlapRunes int           `yaml:"word_overlap_runes"`
-	WordIndexRunes   int           `yaml:"word_index_runes"`
-	WordImageTimeout time.Duration `yaml:"word_image_timeout"`
-	WordParseTimeout time.Duration `yaml:"word_parse_timeout"`
-	WordImageBudget  time.Duration `yaml:"word_image_budget"`
-	WordMaxImages    int           `yaml:"word_max_images"`
-	WordTableTimeout time.Duration `yaml:"word_table_timeout"`
+	DefaultLimit      int           `yaml:"default_limit"`
+	Matches           int           `yaml:"matches"`
+	RecallMultiplier  int           `yaml:"recall_multiplier"`
+	RecallLimit       int           `yaml:"recall_limit"`
+	GroupConcurrency  int           `yaml:"group_concurrency"`
+	VectorThreshold   float64       `yaml:"vector_threshold"`
+	RRFConstant       float64       `yaml:"rrf_constant"`
+	VectorWeight      float64       `yaml:"vector_weight"`
+	KeywordWeight     float64       `yaml:"keyword_weight"`
+	MMRLambda         float64       `yaml:"mmr_lambda"`
+	ChunkRunes        int           `yaml:"chunk_runes"`
+	EmbeddingBatch    int           `yaml:"embedding_batch"`
+	WordChunkRunes    int           `yaml:"word_chunk_runes"`
+	WordOverlapRunes  int           `yaml:"word_overlap_runes"`
+	WordIndexRunes    int           `yaml:"word_index_runes"`
+	WordImageTimeout  time.Duration `yaml:"word_image_timeout"`
+	WordParseTimeout  time.Duration `yaml:"word_parse_timeout"`
+	WordImageBudget   time.Duration `yaml:"word_image_budget"`
+	WordMaxImages     int           `yaml:"word_max_images"`
+	WordTableTimeout  time.Duration `yaml:"word_table_timeout"`
 	ExcelParseTimeout time.Duration `yaml:"excel_parse_timeout"`
+	SeedPoll          time.Duration `yaml:"seed_poll"`
+	PDF               PDFSettings   `yaml:"pdf"`
 }
 
 type Candidate struct {
@@ -200,7 +200,6 @@ type Repository interface {
 	Libraries(context.Context, Scope) ([]Library, error)
 	LibraryEmbeddingModel(context.Context, string, string) (string, error)
 	EnsureLibrary(context.Context, string, Library) error
-	Publish(context.Context, string, Document, string, string, []Chunk, []IndexEntry) error
 	Keyword(context.Context, Scope, string, int) ([]Candidate, error)
 	Workbook(context.Context, Scope, Chunk) (Workbook, error)
 	Vector(context.Context, Scope, []float32, int, float64) ([]Candidate, error)

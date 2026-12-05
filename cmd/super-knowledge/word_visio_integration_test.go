@@ -305,13 +305,13 @@ func TestVisioFlowFromWordPackage(t *testing.T) {
 		t.Fatalf("registered figure: %+v", figure)
 	}
 	document := kb.Document{ID: "flow", Library: "product", Word: &kb.WordFile{Filename: "flow.docx", Content: original}}
-	first, err := e.knowledge.Ingest(e.ctx, e.principal.Tenant, document)
+	first, err := e.publish(t, e.knowledge, e.principal.Tenant, document)
 	if err != nil || first.Word == nil || len(first.Word.Warnings) != 0 || len(first.Word.Flows) != 1 ||
 		first.Word.Flows[0].Status != "parsed" || len(first.Word.Flows[0].Nodes) != 3 {
 		t.Fatalf("ingest: %+v %v", first.Word, err)
 	}
 	// Parsing and rendering repeat exactly, so uploading the same file keeps its version.
-	again, err := e.knowledge.Ingest(e.ctx, e.principal.Tenant, document)
+	again, err := e.publish(t, e.knowledge, e.principal.Tenant, document)
 	if err != nil || again.Version != first.Version {
 		t.Fatalf("re-import: %q then %q %v", first.Version, again.Version, err)
 	}

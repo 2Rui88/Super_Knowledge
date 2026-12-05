@@ -143,7 +143,7 @@ func TestTheRealServiceReadsDocumentsOverHTTP(t *testing.T) {
 	address := pybridgetest.StartService(t, python, root, "docreader.server", pybridgetest.FreePort(t),
 		"DOCREADER_AUTH_TOKEN=live-token", "DOCREADER_CACHE_MB=64")
 
-	r, err := docreader.New(pybridge.Options{URL: address, Token: "live-token", Timeout: 2 * time.Minute, ReadyTimeout: time.Minute},
+	r, err := docreader.New(pybridge.Options{URL: address, Token: "live-token", Timeout: 2 * time.Minute, ReadyTimeout: time.Minute, ReadyPoll: 50 * time.Millisecond},
 		pybridge.Local{})
 	if err != nil {
 		t.Fatal(err)
@@ -152,11 +152,8 @@ func TestTheRealServiceReadsDocumentsOverHTTP(t *testing.T) {
 		t.Fatalf("the service did not come up: %v", err)
 	}
 	readLiveDocuments(t, r, python)
-	if err := r.ReleasePDF(context.Background(), []byte("%PDF-1.7 released")); err != nil {
-		t.Fatalf("releasing a document the service never held: %v", err)
-	}
 
-	withoutToken, _ := docreader.New(pybridge.Options{URL: address, Timeout: time.Minute, ReadyTimeout: time.Minute}, pybridge.Local{})
+	withoutToken, _ := docreader.New(pybridge.Options{URL: address, Timeout: time.Minute, ReadyTimeout: time.Minute, ReadyPoll: 50 * time.Millisecond}, pybridge.Local{})
 	if _, err := withoutToken.ReadPDFPage(context.Background(), []byte("%PDF-1.7 x"), 1); !errors.Is(err, pybridge.ErrUnavailable) ||
 		!strings.Contains(err.Error(), "unauthorized") {
 		t.Fatalf("a request without the token: %v", err)

@@ -16,9 +16,6 @@ import (
 // 8 MiB, so a larger reply means something is wrong on the other side.
 const maxReplyBytes = 64 << 20
 
-// probeInterval is how often startup asks a service whether it is up.
-const probeInterval = 500 * time.Millisecond
-
 // ErrUnavailable means the helper could not be reached, was busy, or failed in a way a second
 // attempt can fix. The same request is worth sending again later.
 var ErrUnavailable = errors.New("helper service unavailable")
@@ -29,7 +26,8 @@ type Options struct {
 	URL          string        `yaml:"url"`
 	Timeout      time.Duration `yaml:"timeout"`       // longest wait for one call
 	ReadyTimeout time.Duration `yaml:"ready_timeout"` // startup wait for the service to answer
-	Token        string        `yaml:"-"`             // shared access token; empty sends none
+	ReadyPoll    time.Duration `yaml:"ready_poll"`
+	Token        string        `yaml:"-"` // shared access token; empty sends none
 }
 
 // Local says how a subprocess is started.

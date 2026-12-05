@@ -18,6 +18,7 @@ type Service struct {
 	token   string
 	timeout time.Duration
 	ready   time.Duration
+	poll    time.Duration
 	client  *http.Client
 }
 
@@ -28,7 +29,7 @@ func Dial(o Options) (*Service, error) {
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		return nil, fmt.Errorf("helper service URL %q must start with http:// or https://", o.URL)
 	}
-	return &Service{base: base, token: o.Token, timeout: o.Timeout, ready: o.ReadyTimeout, client: &http.Client{}}, nil
+	return &Service{base: base, token: o.Token, timeout: o.Timeout, ready: o.ReadyTimeout, poll: o.ReadyPoll, client: &http.Client{}}, nil
 }
 
 // Call sends one request and returns the whole reply. A GET carries no body: a service built
@@ -93,6 +94,9 @@ func (s *Service) interrupted(parent context.Context, err error) error {
 
 // Wait blocks until the service passes its health check and returns its /info document.
 func (s *Service) Wait(ctx context.Context) ([]byte, error) {
+	if s.poll <= 0 || s.ready <= 0 {
+		return nil, fmt.Errorf("%w: startup requires positive ready_poll and ready_timeout", ErrUnavailable)
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.ready)
 	defer cancel()
 	for {
@@ -105,7 +109,7 @@ func (s *Service) Wait(ctx context.Context) ([]byte, error) {
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(probeInterval):
+		case <-time.After(s.poll):
 		}
 	}
 }

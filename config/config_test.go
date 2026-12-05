@@ -56,3 +56,25 @@ func TestRejectsUnknownSettings(t *testing.T) {
 		t.Fatalf("expected a useful unknown-key error, got %v", err)
 	}
 }
+
+func TestOperationalSettingsLayerOverDefaults(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.yaml")
+	const override = "http:\n  probe_timeout: 1s\n  browser:\n    ingestion_poll: 2s\nknowledge:\n  pdf:\n    chunk_runes: 640\nservices:\n  docreader:\n    ready_poll: 100ms\n"
+	if err := os.WriteFile(file, []byte(override), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdf := settings.Knowledge.PDF
+	if settings.HTTP.ProbeTimeout != time.Second || settings.HTTP.Browser.IngestionPoll != 2*time.Second ||
+		settings.Services.Docreader.ReadyPoll != 100*time.Millisecond || pdf.ChunkRunes != 640 ||
+		pdf.OverlapRunes != 80 || pdf.EmbeddingBatch != 8 || pdf.LayoutSuffix() == "" {
+		t.Fatalf("operational settings did not layer correctly: %+v, %+v, %+v", settings.HTTP, settings.Services, pdf)
+	}
+	settings.Knowledge.PDF.OverlapRunes = pdf.ChunkRunes
+	if err := settings.Validate(); err == nil || !strings.Contains(err.Error(), "knowledge.pdf") {
+		t.Fatalf("invalid PDF overlap was accepted: %v", err)
+	}
+}
