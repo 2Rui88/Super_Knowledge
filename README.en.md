@@ -1,6 +1,10 @@
 # Super Knowledge
 
-[简体中文](README.md)
+<p align="center">
+  <a href="README.en.md"><kbd>English</kbd></a>
+  &nbsp;
+  <a href="README.md"><kbd>简体中文</kbd></a>
+</p>
 
 **Ask what happens next in a flowchart. Click a citation to see the exact arrow on the original diagram.**
 

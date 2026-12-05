@@ -1,6 +1,10 @@
 # Super Knowledge
 
-[English](README.en.md)
+<p align="center">
+  <a href="README.en.md"><kbd>English</kbd></a>
+  &nbsp;
+  <a href="README.md"><kbd>简体中文</kbd></a>
+</p>
 
 **流程图有几十个步骤，问一句，就能顺着答案回到原图，核对该走哪条箭头。**
 
