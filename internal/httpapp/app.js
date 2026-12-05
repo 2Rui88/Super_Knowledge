@@ -28,17 +28,26 @@ async function libraries() {
     const wordDestination = element("word-library");
     wordDestination.replaceChildren();
     element("pdf-library").replaceChildren();
-    for (const label of group.querySelectorAll("label")) label.remove();
+    for (const item of group.querySelectorAll(".library-item")) item.remove();
     element("library-empty").hidden = info.libraries.length > 0;
     element("library-empty").textContent = "当前没有可用知识库";
     for (const lib of info.libraries) {
+      const row = document.createElement("div");
+      row.className = "library-item";
       const label = document.createElement("label");
       const input = document.createElement("input");
       input.type = "checkbox";
       input.value = lib.id;
       input.checked = remembered.get(lib.id) ?? true;
       label.append(input, " " + lib.name);
-      group.append(label);
+      const documents = document.createElement("button");
+      documents.type = "button";
+      documents.className = "library-documents";
+      documents.textContent = "文档";
+      documents.setAttribute("aria-label", "查看" + lib.name + "的文档");
+      documents.addEventListener("click", () => openCatalog(lib.id, lib.name));
+      row.append(label, documents);
+      group.append(row);
       if (lib.keyword && lib.embedding_model) destination.add(new Option(lib.name, lib.id));
       if (lib.keyword || lib.embedding_model) element("pdf-library").add(new Option(lib.name, lib.id));
       if (lib.keyword || lib.embedding_model) wordDestination.add(new Option(lib.name, lib.id));
@@ -69,6 +78,7 @@ token.addEventListener("keydown", event => {
 });
 element("open-imports").addEventListener("click", () => element("imports").showModal());
 element("close-imports").addEventListener("click", () => element("imports").close());
+element("close-catalog").addEventListener("click", () => element("catalog").close());
 for (const button of document.querySelectorAll("[data-import]")) {
   button.addEventListener("click", () => {
     for (const tab of document.querySelectorAll("[data-import]")) {
@@ -138,6 +148,16 @@ async function monitorIngestion(library, job, status, button) {
     };
     status.append(" ", retry);
   }
+  const documents = document.createElement("button");
+  documents.type = "button";
+  documents.textContent = "查看知识库文档";
+  documents.onclick = () => {
+    const name = [...element("libraries").querySelectorAll("input")]
+      .find(input => input.value === library)?.parentElement.textContent.trim();
+    element("imports").close();
+    openCatalog(library, name || library);
+  };
+  status.append(" ", documents);
 }
 
 async function uploadDocument(prefix, route, event) {
@@ -219,7 +239,7 @@ sourcePanel.addEventListener("close", () => {
   for (const button of document.querySelectorAll(".citation-button.active")) button.classList.remove("active");
 });
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && sourcePanel.open && !element("imports").open) sourcePanel.close();
+  if (event.key === "Escape" && sourcePanel.open && !element("imports").open && !element("catalog").open) sourcePanel.close();
 });
 
 function renderInlineTable(inline, title, render) {

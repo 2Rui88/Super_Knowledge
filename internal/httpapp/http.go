@@ -83,6 +83,9 @@ var flowScript []byte
 //go:embed vendor/markdown-it-15.0.3.min.js
 var markdownScript []byte
 
+//go:embed catalog.js
+var catalogScript []byte
+
 func (a App) Handler() http.Handler {
 	mux := http.NewServeMux()
 	ui, _ := json.Marshal(map[string]int64{
@@ -97,6 +100,7 @@ func (a App) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/html;charset=utf-8", html) })
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", clientScript) })
 	mux.HandleFunc("GET /flow.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", flowScript) })
+	mux.HandleFunc("GET /catalog.js", func(w http.ResponseWriter, r *http.Request) { serve(w, "text/javascript;charset=utf-8", catalogScript) })
 	mux.HandleFunc("GET /markdown-it.js", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, "text/javascript;charset=utf-8", markdownScript)
 	})
@@ -109,6 +113,8 @@ func (a App) Handler() http.Handler {
 		respond(w, 200, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /api/knowledge-bases", a.authorize(a.libraries))
+	mux.HandleFunc("GET /api/knowledge-bases/{library}/documents", a.authorize(a.catalogDocuments))
+	mux.HandleFunc("GET /api/knowledge-bases/{library}/documents/{document}/chunks", a.authorize(a.catalogChunks))
 	mux.HandleFunc("PUT /api/knowledge-bases/{library}/workbooks/{document}", a.authorize(a.uploadWorkbook))
 	mux.HandleFunc("GET /api/knowledge-bases/{library}/pdfs/{document}/original", a.authorize(a.pdfOriginal))
 	mux.HandleFunc("POST /api/knowledge-bases/{library}/pdfs", a.authorize(a.uploadPDF))

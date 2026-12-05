@@ -18,7 +18,7 @@ var html = []byte(`<!doctype html>
       <button id="open-imports" class="rail-button" type="button"><span aria-hidden="true">▤</span> 导入资料</button>
       <div class="rail-rule"></div>
       <fieldset id="libraries">
-        <legend>检索范围</legend>
+        <legend>知识库</legend>
         <p id="library-empty">连接后显示可用知识库</p>
       </fieldset>
     </div>
@@ -105,6 +105,19 @@ var html = []byte(`<!doctype html>
     </form>
   </div>
 </dialog>
+<dialog id="catalog" class="catalog-panel" aria-labelledby="catalog-heading">
+  <header class="panel-head"><div><h2 id="catalog-heading">知识库文档</h2><p id="catalog-library"></p></div><button id="close-catalog" type="button">关闭</button></header>
+  <div class="catalog-main">
+    <div class="catalog-tools">
+      <button id="catalog-back" type="button" hidden>返回文档</button>
+      <h3 id="catalog-title"></h3>
+      <button id="catalog-refresh" type="button">刷新</button>
+    </div>
+    <p id="catalog-status" role="status"></p>
+    <div id="catalog-items"></div>
+    <nav id="catalog-pages" aria-label="分页" hidden></nav>
+  </div>
+</dialog>
 <dialog id="source" class="source-panel" aria-labelledby="source-heading">
   <header class="panel-head"><div><h2 id="source-heading">原文出处</h2><p id="source-index"></p></div><button id="dismiss" type="button">关闭</button></header>
   <div class="source-main">
@@ -119,6 +132,7 @@ var html = []byte(`<!doctype html>
 </dialog>
 <script src="/flow.js" defer></script>
 <script src="/markdown-it.js" defer></script>
+<script src="/catalog.js" defer></script>
 <script src="/app.js" defer></script>
 </html>
 `)
