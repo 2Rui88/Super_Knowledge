@@ -57,11 +57,37 @@ type FlowLane struct {
 }
 
 type FlowEdge struct {
+	ID        string `json:"id,omitempty"`
 	Source    string `json:"source"`
 	Target    string `json:"target"`
 	Condition string `json:"condition,omitempty"`
 	IsDefault *bool  `json:"is_default"`
 	Direction string `json:"direction_verified"`
+}
+
+type FlowEdgeRef struct {
+	ID        string      `json:"id"`
+	Source    FlowNodeRef `json:"source"`
+	Target    FlowNodeRef `json:"target"`
+	Condition string      `json:"condition,omitempty"`
+}
+
+func visibleFlowEdges(flow WordFlow, routes map[string][][2]float64) []FlowEdgeRef {
+	if len(routes) == 0 {
+		return nil
+	}
+	nodes := make(map[string]FlowNodeRef, len(flow.Nodes))
+	for _, node := range flow.Nodes {
+		nodes[node.ID] = FlowNodeRef{ID: node.ID, Name: node.Name}
+	}
+	var refs []FlowEdgeRef
+	for _, edge := range flow.Edges {
+		if len(routes[edge.ID]) >= 2 {
+			refs = append(refs, FlowEdgeRef{ID: edge.ID, Source: nodes[edge.Source],
+				Target: nodes[edge.Target], Condition: edge.Condition})
+		}
+	}
+	return refs
 }
 
 type visioShape struct {

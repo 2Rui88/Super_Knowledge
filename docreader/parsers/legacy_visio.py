@@ -262,8 +262,9 @@ def _page_graph(data, page, deadline, placement=None, inherited_arrows=None):
     connector_ends = {node for shape in shapes.values() for node in shape.get('ends', ())
                       if node in shapes and 'ends' not in shapes[node]}
     incoming, outgoing, edges = {}, {}, []
+    connectors = {}
     omitted = 0
-    for shape in shapes.values():
+    for shape_id, shape in shapes.items():
         if 'ends' not in shape:
             continue
         begin, end = shape['ends']
@@ -293,9 +294,13 @@ def _page_graph(data, page, deadline, placement=None, inherited_arrows=None):
             omitted += 1
             continue
         source, target = (end, begin) if start_arrow else (begin, end)
+        edge_id = ref(shape_id)
+        if shape.get('top_level') and 'endpoints' in shape:
+            bx, by, ex, ey = shape['endpoints']
+            connectors[edge_id] = ((ex, ey), (bx, by)) if start_arrow else ((bx, by), (ex, ey))
         outgoing[source] = outgoing.get(source, 0) + 1
         incoming[target] = incoming.get(target, 0) + 1
-        edges.append({'source': ref(source), 'target': ref(target), 'condition': shape.get('text', ''),
+        edges.append({'id': edge_id, 'source': ref(source), 'target': ref(target), 'condition': shape.get('text', ''),
                       'direction_verified': 'vsd_formula'})
 
     nodes, bounds = [], {}
@@ -313,7 +318,7 @@ def _page_graph(data, page, deadline, placement=None, inherited_arrows=None):
         if 'bounds' in shapes[shape_id]:
             bounds[ref(shape_id)] = shapes[shape_id]['bounds']
     if placement is not None and page_size and bounds:
-        placement[page] = (*page_size, bounds)
+        placement[page] = (*page_size, bounds, connectors)
     return nodes, edges, omitted
 
 
@@ -375,7 +380,7 @@ def preview_png(payload, deadline, max_bytes, geometry=None):
     emf = len(payload) >= 88 and payload[:4] == b'\x01\x00\x00\x00' and payload[40:44] == b' EMF'
     wmf = payload.startswith((b'\xd7\xcd\xc6\x9a', b'\x01\x00\x09\x00', b'\x02\x00\x09\x00'))
     if not (emf or wmf):
-        return None, {}
+        return None, {}, {}
 
     def run(*args):
         remaining = deadline - time.monotonic()
@@ -389,21 +394,21 @@ def preview_png(payload, deadline, max_bytes, geometry=None):
         image = Path(directory, 'preview.png')
         source.write_bytes(payload)
         try:
-            regions = {}
+            regions, routes = {}, {}
             if emf:
                 svg = Path(directory, 'preview.svg')
                 run('emf2svg-conv', '-i', str(source), '-o', str(svg))
                 if svg.stat().st_size > _MAX_EXPANDED_BYTES:
-                    return None, {}
+                    return None, {}, {}
                 run('rsvg-convert', '--keep-aspect-ratio', '--width=1800', '--height=1800',
                     '--output', str(image), str(svg))
-                regions = visio_preview.regions(svg, geometry, deadline)
+                regions, routes = visio_preview.overlays(svg, geometry, deadline)
             else:
                 run('wmf2gd', '--maxwidth=1800', '--maxheight=1800', '-o', str(image), str(source))
             if 0 < image.stat().st_size <= max_bytes:
                 png = image.read_bytes()
                 if png.startswith(b'\x89PNG\r\n\x1a\n'):
-                    return png, regions
+                    return png, regions, routes
         except (OSError, TimeoutError, subprocess.SubprocessError):
-            return None, {}
-    return None, {}
+            return None, {}, {}
+    return None, {}, {}

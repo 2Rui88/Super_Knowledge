@@ -711,12 +711,14 @@ def enrich_legacy_visio(doc, result, timeout, max_bytes):
         payload = parts[name].blob
         if len(payload) <= max_bytes:
             geometry = placements[figure['part']].get(1) if figure['legacy_flow']['status'] == 'parsed' else None
-            png, regions = legacy_visio.preview_png(payload, deadline, min(preview_remaining, 2 << 20), geometry)
+            png, regions, routes = legacy_visio.preview_png(payload, deadline, min(preview_remaining, 2 << 20), geometry)
             if png:
                 preview_remaining -= len(png)
                 figure['preview_png'] = base64.b64encode(png).decode('ascii')
                 if regions:
                     figure['preview_regions'] = regions
+                if routes:
+                    figure['preview_routes'] = routes
 
 
 def check_package(payload):

@@ -51,7 +51,8 @@ type WordFigure struct {
 	LegacyFlow   *WordFlow `json:"legacy_flow,omitempty"`
 	PreviewPNG   []byte    `json:"preview_png,omitempty"`
 	// OriginalRegions maps source shape IDs to fractional left, top, right, bottom coordinates.
-	OriginalRegions map[string][4]float64 `json:"preview_regions,omitempty"`
+	OriginalRegions map[string][4]float64   `json:"preview_regions,omitempty"`
+	OriginalRoutes  map[string][][2]float64 `json:"preview_routes,omitempty"`
 }
 
 type WordUnit struct {
@@ -70,6 +71,7 @@ type WordUnit struct {
 	Level    int      `json:"level,omitempty"`
 	// NodeSpans locate the flow node lines inside Text, offset in Unicode code points of the assembled Markdown.
 	NodeSpans []FlowNodeSpan `json:"-"`
+	FlowEdges []FlowEdgeRef  `json:"-"`
 }
 
 type WordTextSource struct {
@@ -92,6 +94,7 @@ type WordChunkMeta struct {
 	Figure  int              `json:"figure_id,omitempty"`
 	Rows    [][2]int         `json:"row_ranges,omitempty"`
 	Nodes   []FlowNodeRef    `json:"nodes,omitempty"`
+	Edges   []FlowEdgeRef    `json:"edges,omitempty"`
 	Sources []WordTextSource `json:"sources,omitempty"`
 }
 
@@ -233,7 +236,8 @@ func (s Service) prepareWord(ctx context.Context, doc Document) (Document, Parse
 				figure.Status = "structured"
 				imageUnits = append(imageUnits, WordUnit{Type: "image", Text: text, Block: figure.Block,
 					Section: figure.Section, Figure: figure.ID, Table: figure.Table, RowStart: figure.Row,
-					RowEnd: figure.Row, Position: figure.Position, Caption: figure.Caption, NodeSpans: spans})
+					RowEnd: figure.Row, Position: figure.Position, Caption: figure.Caption, NodeSpans: spans,
+					FlowEdges: visibleFlowEdges(flow, figure.OriginalRoutes)})
 			} else {
 				// A diagram without one readable node name is treated like a failed parse.
 				if flow.Status == "parsed" {

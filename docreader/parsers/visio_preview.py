@@ -62,32 +62,65 @@ def _outline(path, placement):
     return min(x), min(y), max(x), max(y)
 
 
-def regions(svg, geometry, deadline):
-    """Return fractional image rectangles whose ShapeSheet bounds match a unique original outline."""
+def _polyline(path, placement):
+    if not path.startswith('M') or re.search(r'[^ML0-9eE+.,\s-]', path):
+        return ()
+    points = _PATH.findall(path)
+    if not 2 <= len(points) <= 64 or any(command != 'L' for command, _ in points[1:]):
+        return ()
+    sx, sy, tx, ty = placement
+    return tuple((x*sx+tx, y*sy+ty) for _, values in points for x, y in [_numbers(values)])
+
+
+def _routes(lines, connectors, project, width, height, deadline):
+    candidates = {}
+    for edge_id, (begin, end) in connectors.items():
+        if time.monotonic() >= deadline:
+            return {}
+        start, stop = project(begin), project(end)
+        if not all(math.isfinite(n) for point in (start, stop) for n in point):
+            continue
+        matches = set()
+        for points in lines:
+            for route in (points, points[::-1]):
+                if math.dist(start, route[0]) <= 10 and math.dist(stop, route[-1]) <= 14:
+                    matches.add(route)
+        if len(matches) == 1:
+            route = matches.pop()
+            if all(0 <= x <= width and 0 <= y <= height for x, y in route):
+                candidates[edge_id] = route
+    owners = Counter(min(route, route[::-1]) for route in candidates.values())
+    return {edge_id: [[round(x/width, 6), round(y/height, 6)] for x, y in route]
+            for edge_id, route in candidates.items() if owners[min(route, route[::-1])] == 1}
+
+
+def overlays(svg, geometry, deadline):
+    """Match source shape bounds and connector endpoints to unique original preview paths."""
     if not geometry:
-        return {}
+        return {}, {}
     try:
         root = ElementTree.parse(svg).getroot()
         if root.tag != _SVG + 'svg' or 'viewBox' in root.attrib:
-            return {}
+            return {}, {}
         width, height = float(root.attrib['width']), float(root.attrib['height'])
-        page_width, page_height, shapes = geometry
+        page_width, page_height, shapes, connectors = geometry
         if not all(math.isfinite(n) and n > 0 for n in (width, height, page_width, page_height)):
-            return {}
+            return {}, {}
         # A differently cropped or scaled preview cannot safely share the page coordinate system.
         if (abs(width - page_width*_PIXELS_PER_INCH) > max(10, width * .015)
                 or abs(height - page_height*_PIXELS_PER_INCH) > max(10, height * .015)):
-            return {}
+            return {}, {}
         if len(root) != 1 or root[0].tag != _SVG + 'g':
-            return {}
+            return {}, {}
         scale_x, scale_y, tx, ty = _transform(root[0].get('transform'))
         if scale_x != 1 or scale_y != 1:
-            return {}
+            return {}, {}
         outlines = set()
+        lines = set()
         stack = [(root, (1, 1, 0, 0))]
         while stack:
-            if time.monotonic() >= deadline or len(outlines) > 3000:
-                return {}
+            if time.monotonic() >= deadline or len(outlines) + len(lines) > 3000:
+                return {}, {}
             element, (sx, sy, dx, dy) = stack.pop()
             try:
                 a, d, e, f = _transform(element.get('transform'))
@@ -96,6 +129,10 @@ def regions(svg, geometry, deadline):
                     bounds = _outline(element.get('d', ''), placement)
                     if bounds:
                         outlines.add(bounds)
+                if element.tag == _SVG + 'path' and element.get('fill') == 'none' and element.get('stroke'):
+                    points = _polyline(element.get('d', ''), placement)
+                    if points:
+                        lines.add(points)
             except ValueError:
                 continue
             stack.extend((child, placement) for child in element)
@@ -103,7 +140,7 @@ def regions(svg, geometry, deadline):
         candidates = {}
         for node_id, (left, bottom, right, top) in shapes.items():
             if time.monotonic() >= deadline:
-                return {}
+                return {}, {}
             projected = (left*_PIXELS_PER_INCH+tx, (page_height-top)*_PIXELS_PER_INCH+ty,
                          right*_PIXELS_PER_INCH+tx, (page_height-bottom)*_PIXELS_PER_INCH+ty)
             matches = [box for box in outlines if all(abs(a-b) <= _TOLERANCE for a, b in zip(box, projected))]
@@ -114,8 +151,13 @@ def regions(svg, geometry, deadline):
         owners = Counter(candidates.values())
         confirmed = {node_id: box for node_id, box in candidates.items() if owners[box] == 1}
         if len(confirmed) < min(3, len(shapes)):
-            return {}
-        return {node_id: [round(value / (width if i % 2 == 0 else height), 6)
-                          for i, value in enumerate(box)] for node_id, box in confirmed.items()}
+            return {}, {}
+        def project(point):
+            x, y = point
+            return x*_PIXELS_PER_INCH+tx, (page_height-y)*_PIXELS_PER_INCH+ty
+
+        regions = {node_id: [round(value / (width if i % 2 == 0 else height), 6)
+                             for i, value in enumerate(box)] for node_id, box in confirmed.items()}
+        return regions, _routes(lines, connectors, project, width, height, deadline)
     except (DefusedXmlException, ParseError, KeyError, OSError, ValueError):
-        return {}
+        return {}, {}

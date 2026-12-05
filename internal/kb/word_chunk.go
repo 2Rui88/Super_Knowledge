@@ -121,6 +121,12 @@ func splitWord(document Document, version string, parsed ParsedWord, settings Se
 				nodes = append(nodes, FlowNodeRef{ID: span.ID, Name: span.Name})
 			}
 		}
+		var edges []FlowEdgeRef
+		for _, edge := range first.FlowEdges {
+			if seenNodes[edge.Source.ID] && seenNodes[edge.Target.ID] {
+				edges = append(edges, edge)
+			}
+		}
 		ordinal := len(chunks) + 1
 		kind := first.Type
 		if kind == "table_row" {
@@ -135,7 +141,7 @@ func splitWord(document Document, version string, parsed ParsedWord, settings Se
 			Version: version, Title: document.Title, Section: wordSection(first), Body: body, Ordinal: ordinal,
 			StartLine: first.Block, EndLine: last.Block, exactTerms: slices.Compact(terms),
 			Word: &WordChunkMeta{Type: kind, Section: first.Section, Table: first.Table, Figure: first.Figure,
-				Rows: mergeWordRanges(rows), Nodes: nodes, Sources: slices.Clone(selected)}})
+				Rows: mergeWordRanges(rows), Nodes: nodes, Edges: edges, Sources: slices.Clone(selected)}})
 		segments = append(segments, segment)
 		selected = nil
 		currentSize = 0
