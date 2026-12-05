@@ -1,5 +1,6 @@
 """Read embedded Visio 2003–2010 drawings with explicit ShapeSheet endpoint formulas."""
 import io
+from functools import cache
 import math
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ _NO_TRAILERS = {0x1F, 0xC9, 0x2D, 0xD1}
 _MAX_RECORDS = 20_000
 _MAX_PAGES = 32
 _MAX_EXPANDED_BYTES = 16 << 20
+_ENDPOINT_TOLERANCE = 0.0001  # Visio page inches; allow coordinate rounding only.
 _CJK_LINE_WRAP = re.compile(r'(?<=[\u3400-\u9fff])[\r\n]+(?=[\u3400-\u9fff])')
 
 
@@ -140,7 +142,7 @@ def _endpoint_targets(data):
                 and formula[9:12] == b'\x07\x00\x00' and formula[21:24] == b'\x07\x01\x00'):
             targets[cell // 2].add(_u32(formula, 1))
         offset += length
-    return tuple(end.pop() if len(end) == 1 else None for end in targets)
+    return tuple(end.pop() if len(end) == 1 else -1 if end else None for end in targets)
 
 
 def _shape_text(data):
@@ -148,7 +150,69 @@ def _shape_text(data):
     return ' '.join(_CJK_LINE_WRAP.sub('', text).split())
 
 
-def _page_graph(data, page, deadline, placement=None):
+def _rectangle_hit(shape, x, y):
+    if 'bounds' not in shape:
+        return False
+    left, bottom, right, top = shape['bounds']
+    width, height = right - left, top - bottom
+    tol = _ENDPOINT_TOLERANCE
+    if min(width, height) <= 2 * tol:
+        return False
+    if not ((bottom + tol < y < top - tol and min(abs(x-left), abs(x-right)) <= tol)
+            or (left + tol < x < right - tol and min(abs(y-bottom), abs(y-top)) <= tol)):
+        return False
+    # Verify a closed rectangular outline in the shape's own geometry.
+    outline = shape.get('outline')
+    if not outline or len(outline) != 5 or outline[0] != outline[-1]:
+        return False
+    corners = {(0, 0), (width, 0), (0, height), (width, height)}
+    for px, py in outline[:-1]:
+        matches = [(a, b) for a, b in corners if abs(px-a) <= tol and abs(py-b) <= tol]
+        if len(matches) != 1:
+            return False
+        corners.remove(matches[0])
+    return all(a == c or b == d for (a, b), (c, d) in zip(outline, outline[1:]))
+
+
+def _arrow_resolver(streams, unpack, deadline):
+    @cache
+    def directory(pointer):
+        return _pointers(*unpack(pointer))
+
+    @cache
+    def styles():
+        data, _ = unpack(streams[0x1A])
+        arrows = {}
+        current = None
+        for kind, shape_id, _, chunk in _chunks(data, deadline):
+            if kind == 0x4A:
+                current = shape_id
+            elif kind == 0x85 and current is not None and len(chunk) >= 27:
+                arrows[current] = tuple(chunk[25:27])
+        return arrows
+
+    @cache
+    def resolve(master_page, master_shape, line_style):
+        try:
+            if master_page != 0xFFFFFFFF and master_shape != 0xFFFFFFFF:
+                page = directory(streams[0x1D])[master_page]
+                master = directory(page)[master_shape]
+                if page[0] != 0x1E or master[0] not in _SHAPES:
+                    return None
+                data, _ = unpack(master)
+                for kind, _, level, chunk in _chunks(data, deadline):
+                    if kind in _SHAPES and level == 0 and line_style == 0xFFFFFFFF and len(chunk) >= 46:
+                        line_style = _u32(chunk, 42)
+                    elif kind == 0x85 and level == 2 and len(chunk) >= 27:
+                        return tuple(chunk[25:27])
+            return styles().get(line_style)
+        except (IndexError, KeyError, ValueError, struct.error):
+            return None
+
+    return resolve
+
+
+def _page_graph(data, page, deadline, placement=None, inherited_arrows=None):
     shapes = {}
     active = []
     page_size = None
@@ -159,6 +223,8 @@ def _page_graph(data, page, deadline, placement=None):
             if shape_id in shapes:
                 raise ValueError('duplicate legacy Visio shape ID')
             shape = {'top_level': not active}
+            if len(chunk) >= 46:
+                shape['line_style'] = tuple(_u32(chunk, offset) for offset in (18, 26, 42))
             shapes[shape_id] = shape
             active.append((level, shape))
         elif kind == 0x92 and len(chunk) >= 18:
@@ -170,8 +236,19 @@ def _page_graph(data, page, deadline, placement=None):
                 shape['text'] = _shape_text(chunk)
             elif kind == 0x9D:
                 shape['ends'] = _endpoint_targets(chunk)
+                if len(chunk) >= 36:
+                    shape['endpoints'] = tuple(struct.unpack_from('<d', chunk, offset)[0]
+                                               for offset in (1, 10, 19, 28))
             elif kind == 0x85 and len(chunk) >= 27:
                 shape['arrows'] = tuple(chunk[25:27])
+            elif kind == 0x89:
+                shape['outline'] = [] if 'outline' not in shape and not any(chunk) else None
+            elif kind in (0x8A, 0x8B) and len(chunk) >= 18 and shape.get('outline') is not None:
+                outline = shape['outline']
+                if len(outline) == 5 or (kind == 0x8A) != (not outline):
+                    shape['outline'] = None
+                else:
+                    outline.append(tuple(struct.unpack_from('<d', chunk, offset)[0] for offset in (1, 10)))
             elif kind == 0x9B and shape['top_level'] and len(chunk) >= 65:
                 values = [struct.unpack_from('<d', chunk, offset)[0] for offset in (1, 10, 19, 28, 37, 46, 55)]
                 x, y, width, height, local_x, local_y, angle = values
@@ -182,6 +259,8 @@ def _page_graph(data, page, deadline, placement=None):
     def ref(shape_id):
         return f'page{page}:{shape_id}'
 
+    connector_ends = {node for shape in shapes.values() for node in shape.get('ends', ())
+                      if node in shapes and 'ends' not in shapes[node]}
     incoming, outgoing, edges = {}, {}, []
     omitted = 0
     for shape in shapes.values():
@@ -190,11 +269,26 @@ def _page_graph(data, page, deadline, placement=None):
         begin, end = shape['ends']
         if begin is None and end is None:
             continue  # a 1-D drawing primitive may have neither endpoint glued to a shape
+        arrows = shape.get('arrows')
+        if (begin is None and end in connector_ends) or (end is None and begin in connector_ends):
+            if arrows is None and inherited_arrows and 'line_style' in shape:
+                arrows = inherited_arrows(*shape['line_style'])
+            if arrows and bool(arrows[0]) != bool(arrows[1]) and 'endpoints' in shape:
+                bx, by, ex, ey = shape['endpoints']
+                x, y = (bx, by) if begin is None else (ex, ey)
+                matches = []
+                for node in connector_ends:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                    if _rectangle_hit(shapes[node], x, y):
+                        matches.append(node)
+                if len(matches) == 1 and matches[0] not in (begin, end):
+                    begin, end = (matches[0], end) if begin is None else (begin, matches[0])
         if (begin not in shapes or end not in shapes or 'ends' in shapes[begin]
                 or 'ends' in shapes[end]):
             omitted += 1
             continue
-        start_arrow, end_arrow = shape.get('arrows', (0, 0))
+        start_arrow, end_arrow = arrows or (0, 0)
         if start_arrow and end_arrow:
             omitted += 1
             continue
@@ -245,7 +339,10 @@ def parse(drawing, deadline, placement=None):
     nodes, edges, pages, omitted = [], [], 0, 0
     try:
         trailer, shift = unpack(_POINTER.unpack_from(drawing, 0x24))
-        for pointer in _pointers(trailer, shift):
+        stream_pointers = _pointers(trailer, shift)
+        inherited_arrows = _arrow_resolver({pointer[0]: pointer for pointer in stream_pointers},
+                                           unpack, deadline)
+        for pointer in stream_pointers:
             if pointer[0] != 0x27:  # pages directory
                 continue
             directory, shift = unpack(pointer)
@@ -256,7 +353,8 @@ def parse(drawing, deadline, placement=None):
                     raise ValueError('unsupported legacy Visio page layout')
                 pages += 1
                 data, _ = unpack(page)
-                page_nodes, page_edges, missing = _page_graph(data, pages, deadline, placement)
+                page_nodes, page_edges, missing = _page_graph(data, pages, deadline, placement,
+                                                              inherited_arrows)
                 nodes.extend(page_nodes)
                 edges.extend(page_edges)
                 omitted += missing
