@@ -48,12 +48,14 @@ type Citation struct {
 	Chunk  kb.Chunk `json:"source"`
 	// Nodes names the flow nodes the cited sentences rely on, for look-back highlighting.
 	Nodes []string `json:"nodes,omitempty"`
+	Edges []string `json:"edges,omitempty"`
 }
 
 // CitationRecord is what the citation endpoint needs about one stored citation.
 type CitationRecord struct {
 	Chunk string
 	Nodes []string
+	Edges []string
 	Scope kb.Scope
 }
 

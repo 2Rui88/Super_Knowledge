@@ -15,7 +15,7 @@ import (
 )
 
 // A citation may name the flow nodes its sentence relies on: <ref id="chunk://3" nodes="验收|归档"/>.
-var refPattern = regexp.MustCompile(`<ref id="(chunk://[1-9][0-9]*)"(?: nodes="([^"]*)")?/>`)
+var refPattern = regexp.MustCompile(`<ref id="(chunk://[1-9][0-9]*)"(?: nodes="([^"]*)")?(?: edges="([^"]*)")?/>`)
 var anyRef = regexp.MustCompile(`(?i)<\s*/?\s*ref\b`)
 
 // maxCitedNodes bounds the node list one citation can carry.
@@ -44,6 +44,15 @@ func parseAnswer(text string, evidence map[string]kb.Chunk) (string, []run.Citat
 		for _, node := range citedNodes(match[2], chunk) {
 			if !slices.Contains(refs[index].Nodes, node) {
 				refs[index].Nodes = append(refs[index].Nodes, node)
+			}
+		}
+		if chunk.Word != nil && match[3] != "" {
+			for _, id := range strings.Split(match[3], "|") {
+				id = strings.TrimSpace(id)
+				if len(refs[index].Edges) < maxCitedNodes && !slices.Contains(refs[index].Edges, id) &&
+					slices.ContainsFunc(chunk.Word.Edges, func(edge kb.FlowEdgeRef) bool { return edge.ID == id }) {
+					refs[index].Edges = append(refs[index].Edges, id)
+				}
 			}
 		}
 		return "<ref id=\"" + match[1] + "\"/>"

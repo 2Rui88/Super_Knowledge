@@ -32,27 +32,28 @@ var toolDefinitions = []model.Tool{
 }
 
 type Evidence struct {
-	ID         string   `json:"id"`
-	DocumentID string   `json:"document_id"`
-	LibraryID  string   `json:"knowledge_base_id"`
-	Title      string   `json:"title"`
-	Version    string   `json:"version"`
-	Section    string   `json:"section,omitempty"`
-	Content    string   `json:"content"`
-	Ordinal    int      `json:"chunk_index"`
-	StartLine  int      `json:"start_line"`
-	EndLine    int      `json:"end_line"`
-	Sheet      string   `json:"sheet,omitempty"`
-	Rows       []int    `json:"rows,omitempty"`
-	Kind       string   `json:"kind,omitempty"`
-	Table      int      `json:"table_id,omitempty"`
-	Figure     int      `json:"figure_id,omitempty"`
-	FlowNodes  []string `json:"flow_nodes,omitempty"`
-	RowRanges  [][2]int `json:"row_ranges,omitempty"`
-	Score      *float64 `json:"score,omitempty"`
-	MatchType  string   `json:"match_type,omitempty"`
-	Snippet    string   `json:"match_snippet,omitempty"`
-	Role       string   `json:"role,omitempty"`
+	ID         string           `json:"id"`
+	DocumentID string           `json:"document_id"`
+	LibraryID  string           `json:"knowledge_base_id"`
+	Title      string           `json:"title"`
+	Version    string           `json:"version"`
+	Section    string           `json:"section,omitempty"`
+	Content    string           `json:"content"`
+	Ordinal    int              `json:"chunk_index"`
+	StartLine  int              `json:"start_line"`
+	EndLine    int              `json:"end_line"`
+	Sheet      string           `json:"sheet,omitempty"`
+	Rows       []int            `json:"rows,omitempty"`
+	Kind       string           `json:"kind,omitempty"`
+	Table      int              `json:"table_id,omitempty"`
+	Figure     int              `json:"figure_id,omitempty"`
+	FlowNodes  []string         `json:"flow_nodes,omitempty"`
+	FlowEdges  []kb.FlowEdgeRef `json:"flow_edges,omitempty"`
+	RowRanges  [][2]int         `json:"row_ranges,omitempty"`
+	Score      *float64         `json:"score,omitempty"`
+	MatchType  string           `json:"match_type,omitempty"`
+	Snippet    string           `json:"match_snippet,omitempty"`
+	Role       string           `json:"role,omitempty"`
 }
 
 type result struct {
@@ -256,6 +257,7 @@ func (t *toolState) add(out *result, c kb.Chunk, hit *kb.Hit, role string) bool 
 		for _, node := range c.Word.Nodes {
 			evidence.FlowNodes = append(evidence.FlowNodes, node.Name)
 		}
+		evidence.FlowEdges = c.Word.Edges
 	}
 	if hit != nil {
 		evidence.Score, evidence.MatchType, evidence.Snippet = &hit.Score, hit.MatchType, hit.Snippet

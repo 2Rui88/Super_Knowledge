@@ -286,7 +286,8 @@ func (a App) citation(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, struct {
 		kb.Chunk
 		CitationNodes []string `json:"citation_nodes"`
-	}{chunk, nonNil(record.Nodes)})
+		CitationEdges []string `json:"citation_edges"`
+	}{chunk, nonNil(record.Nodes), nonNil(record.Edges)})
 }
 
 func nonNil(values []string) []string {

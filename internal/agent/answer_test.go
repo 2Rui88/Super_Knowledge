@@ -28,6 +28,18 @@ func TestParseAnswerKeepsCitedNodesOutOfTheText(t *testing.T) {
 	}
 }
 
+func TestParseAnswerStoresOnlyEdgesFromTheCitedChunk(t *testing.T) {
+	evidence := citationEvidence()
+	evidence["chunk://1"].Word.Edges = []kb.FlowEdgeRef{{ID: "page1:10"}, {ID: "page1:11"}}
+	answer, refs, ok := parseAnswer(
+		`结论 <ref id="chunk://1" nodes="验收" edges="page1:10|unknown"/>，另见 <ref id="chunk://1" edges="page1:10|page1:11"/>。`,
+		evidence)
+	if !ok || answer != "结论 <ref id=\"chunk://1\"/>，另见 <ref id=\"chunk://1\"/>。" ||
+		len(refs) != 1 || !reflect.DeepEqual(refs[0].Edges, []string{"page1:10", "page1:11"}) {
+		t.Fatalf("answer %q refs=%+v ok=%v", answer, refs, ok)
+	}
+}
+
 func TestParseAnswerDropsUnknownNodesWithoutFailingTheCitation(t *testing.T) {
 	answer, refs, ok := parseAnswer(`结论 <ref id="chunk://1" nodes="提交申请|归档"/>。`, citationEvidence())
 	if !ok || !reflect.DeepEqual(refs[0].Nodes, []string{"归档"}) || answer != "结论 <ref id=\"chunk://1\"/>。" {

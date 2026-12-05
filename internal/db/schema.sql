@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS sk_citations (
 
 -- Flow nodes a citation names, kept for look-back highlighting; absent for other sources.
 ALTER TABLE sk_citations ADD COLUMN IF NOT EXISTS nodes jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE sk_citations ADD COLUMN IF NOT EXISTS edges jsonb NOT NULL DEFAULT '[]';
 
 CREATE TABLE IF NOT EXISTS sk_jobs (
     id text PRIMARY KEY,
