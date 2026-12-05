@@ -1,50 +1,72 @@
 # Super Knowledge
 
-**流程图里有几十个步骤？问一句，点开答案，就能在原图上看到该走哪几条箭头。**
+**流程图有几十个步骤，问一句，就能顺着答案回到原图，核对该走哪条箭头。**
 
-把带有 Visio 流程图的 Word 导入 Super Knowledge，就可以像问同事一样提问。它会读取受支持的图形对象里的步骤、箭头方向和分支条件。点击答案旁的引用编号，在整张图上就能核对走的是哪条分支、两步的先后顺序是什么。
+碰到「进入施工阶段后，接下来做什么？」这类问题，搜到「施工阶段」几个字只是开始。Super Knowledge 会读取 Word 内嵌 Visio 图里的步骤、箭头方向和分支条件。回答给出步骤，点击引用就能在原图上核对先后顺序。
 
-[下载演示 Word](testdata/word/影像展工作流程.docx)包含下方全部三张 Visio 图。示例使用虚构的影像展流程，截图按完整原图、问答高亮的顺序展示。高亮截图用本地演示模型走了一遍实际的导入、检索和引用流程。
+下面的截图来自同一份工程设计 Word（.doc）文档在工作台里的真实问答。图头的单位名称已隐藏。
 
-## 影像展筹备与交付 · 53 个步骤，56 条连线
+## 过程控制 · 从 56 条连线里找到施工分支
 
-这张图把征集、试映、布展和运营连在一起，其中有多条返工路线。问「试映未达标后，按顺序先做哪两步？」就能定位到「未达标 → 记录画面缺陷 → 修订播放文件」。
-
-**完整原图**
-
-![影像展筹备与交付的 Visio 原图。四列分别是立项与征集、制作与试映、布展与联调、运营与归档。](docs/screenshots/visio/preparation-original.png)
-
-**点击回答引用后**
-
-![同一张筹备流程图。制作与试映一栏中，高亮从判断试映达标走向记录画面缺陷、再走向修订播放文件的两条箭头。](docs/screenshots/visio/preparation-highlighted.png)
-
-## 展品替换审核 · 21 个步骤，23 条连线
-
-同一张图里有补说明、补授权和改档期三种处理方式。问「替换展品时，如果放映场次冲突，按顺序先做哪两步？」高亮会落在发布一栏，先「记录档期冲突」，再「选择备用时段」。
+完整流程有 **53 个步骤、56 条连线**。问施工阶段的下一步，回答会指出先「组织实施工地服务（370）」，再到「工代服务（380）」。引用可以放大来看对应的箭头。
 
 **完整原图**
 
-![展品替换审核的 Visio 原图，包含收件、内容审核和发布三个阶段。](docs/screenshots/visio/replacement-original.png)
+![工程设计过程控制的完整 Visio 原图，包含多个岗位和设计、施工、投产后的分支。](docs/screenshots/word-workflow/process-control-original.png)
 
-**点击回答引用后**
+**实际问答**
 
-![同一张替换审核图。蓝色高亮标出场次冲突的分支，以及记录档期冲突和选择备用时段的顺序。](docs/screenshots/visio/replacement-highlighted.png)
+![工作台回答施工阶段后的两个步骤，并提供可点击的引用编号。](docs/screenshots/word-workflow/process-control-conversation.png)
 
-## 开展前设备检查 · 14 个步骤，15 条连线
+**打开引用**
 
-播放信号和展厅音量各有一条异常处理路线。问「播放设备的信号抖动时，按顺序先做哪两步？」图上会标出「切换备用通道 → 复测输出信号」。
+![原图定位到施工阶段分支，蓝色标出从判断阶段走向组织实施工地服务的箭头。](docs/screenshots/word-workflow/process-control-citation.png)
+
+## 设计更改 · 找准小型变更的校核路线
+
+这张图有 **21 个步骤、21 条连线**。一般和重大变更在图上走另一条分支。问小型变更校核通过后去哪一步，就能核对「校核（070）→ 审核（080）」这段路线。
 
 **完整原图**
 
-![开展前设备检查的 Visio 原图，展示播放检查、开放确认和异常处理路线。](docs/screenshots/visio/equipment-original.png)
+![设计和开发更改的完整 Visio 原图，包含小型、一般和重大设计变更的分支。](docs/screenshots/word-workflow/design-change-original.png)
 
-**点击回答引用后**
+**实际问答**
 
-![同一张设备检查图。信号抖动分支高亮到切换备用通道，再到复测输出信号。](docs/screenshots/visio/equipment-highlighted.png)
+![工作台回答小型设计变更进入校核 070，通过后进入审核 080。](docs/screenshots/word-workflow/design-change-conversation.png)
+
+**打开引用**
+
+![同一张 Visio 图中，小型设计变更分支的校核和审核连线已高亮。](docs/screenshots/word-workflow/design-change-citation.png)
+
+## 例外转呈设计 · 看清要改什么、结果填在哪
+
+这张图有 **14 个步骤、14 条连线**。当真实资料与原设计不符时，可以问需要做什么、结果填到哪里。回答指向「修改原设计／重新出图」，并说明结果填入原申请表。
+
+**完整原图**
+
+![例外转呈设计的完整 Visio 原图，包含真实资料与原设计相符和不符的两条路径。](docs/screenshots/word-workflow/exception-design-original.png)
+
+**实际问答**
+
+![工作台回答与原设计不符时的处理步骤，以及在哪张表填写结果。](docs/screenshots/word-workflow/exception-design-conversation.png)
+
+**打开引用**
+
+![例外转呈设计的 Visio 引用画面，蓝色高亮标出回答所依据的分支。](docs/screenshots/word-workflow/exception-design-citation.png)
+
+## 同一份 Word 的表格和正文也能问
+
+**查表格。** 问 220 kV 工程的设计变更分类条件，回答会按重大、一般、小型列出结果。点引用可打开对应的 Word 原表，核对列标题和数值。
+
+![工作台回答 220 kV 工程的设计变更分类，并展示对应的 Word 表格。](docs/screenshots/word-workflow/word-table-conversation.png)
+
+**查正文。** 问谁负责收集综合性和专业性的原始资料，回答分别给出设总和各主设人，并引用「外部接口」条款。
+
+![工作台回答两类原始资料的收集分工，并带有正文引用。](docs/screenshots/word-workflow/word-text-conversation.png)
 
 ## 在本地试一试
 
-1. 启动 Docker，在项目根目录运行下面两条命令。第二条会导入演示资料。
+1. 启动 Docker，在项目根目录运行以下命令。第二条命令会导入自带的演示资料。
 
    ```sh
    docker compose up -d --build --wait
@@ -52,13 +74,7 @@
    ```
 
 2. 打开 [本地知识工作台](http://127.0.0.1:8090/)，在左侧「连接设置」输入 `super-knowledge-local` 并点击「连接」。如果你设置了 `SK_API_TOKEN`，使用自己的令牌。
-3. 默认演示模式无需模型密钥。先问「境内差旅的报销上限是多少？」，点回答里的编号核对原文。
-4. 复现上面的流程问答时，先按 [运行指南](runbook/README.md#模型与部署配置)配置问答模型。然后在「导入资料 → Word」上传 [影像展工作流程](testdata/word/影像展工作流程.docx)，选择一个知识库，导入完成后试问上面的任意一个问题。点击引用，再点「看整张」，可以在全图里看高亮的位置。
+3. 默认演示模式无需模型密钥。可以先问「境内差旅的报销上限是多少？」，再点回答里的编号核对依据。
+4. 要体验 Visio 流程问答，先按 [运行指南](runbook/README.md#模型与部署配置)配置问答模型，再从「导入资料 → Word」上传带内嵌 Visio 的 Word。也可以用仓库的 [影像展工作流程样例](testdata/word/影像展工作流程.docx)，试问「试映未达标后，按顺序先做哪两步？」。
 
-流程图需要以 Visio 对象嵌入 Word。贴成图片时，文档里只剩图像，连接关系需要从 Visio 对象读取。文件里的预览和位置信息决定能否在原图上高亮。
-
-## 表格和正文也能回到出处
-
-Word 回答可以打开相关段落或表格，PDF 回答可以定位到对应页。Excel 回答会带上工作表、列标题和原表的行号。把 [订单样例](testdata/workbooks/订单样例.xlsx)导入「合成产品手册」，表头行号填 `1`，问「O003 的金额和状态是什么？」就能在「7月」工作表的第 5 行核对。
-
-![订单样例的问答和出处。原表第 5 行写明 O003 的订单金额为 310 元，状态为已支付。](docs/screenshots/excel-citation.png)
+原图高亮需要 Word 中的 Visio 对象和可定位的预览。若手头只有流程图图片，可以查看图片本身，箭头的连接关系则要从内嵌 Visio 对象读取。
