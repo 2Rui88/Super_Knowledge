@@ -11,9 +11,71 @@ function citedFlowIDs(nodes, citations, chunkNodes) {
   return highlighted;
 }
 
-function renderVisioOriginal(target, flow, citedNames, chunkNodes, url, regions, caption) {
+function edgeBox(points) {
+  const xs = points.map(point => point[0]);
+  const ys = points.map(point => point[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+function edgeMidpoint(points, width, height) {
+  const lengths = points.slice(1).map(([x, y], i) =>
+    Math.hypot((x - points[i][0]) * width, (y - points[i][1]) * height));
+  let remaining = lengths.reduce((sum, length) => sum + length, 0) / 2;
+  for (const [i, length] of lengths.entries()) {
+    if (length && remaining <= length) {
+      return points[i].map((value, axis) => value + (points[i + 1][axis] - value) * remaining / length);
+    }
+    remaining -= length;
+  }
+  return points[0];
+}
+
+function drawVisioEdges(stage, edges, width, height) {
+  if (!edges.length) return;
+  const svg = (name, attributes) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
+    return el;
+  };
+  const id = "visio-arrow-" + crypto.randomUUID();
+  const layer = svg("svg", {class: "flow-original-edges", viewBox: "0 0 " + width + " " + height,
+    preserveAspectRatio: "none", "aria-hidden": "true"});
+  const defs = svg("defs", {});
+  const arrow = svg("marker", {id, viewBox: "0 0 12 12", refX: 8, refY: 6,
+    markerWidth: 11, markerHeight: 11, markerUnits: "userSpaceOnUse", orient: "auto"});
+  arrow.append(svg("path", {d: "M0 0 L12 6 L0 12 Z", class: "flow-edge-arrow"}));
+  defs.append(arrow);
+  layer.append(defs);
+  for (const {edge, points} of edges) {
+    const line = svg("polyline", {class: "flow-original-edge", "data-edge-id": edge.id,
+      points: points.map(([x, y]) => x * width + "," + y * height).join(" "),
+      "marker-end": "url(#" + id + ")"});
+    layer.append(line);
+    if (!edge.condition) continue;
+    const label = document.createElement("span");
+    const [x, y] = edgeMidpoint(points, width, height);
+    label.className = "flow-edge-label";
+    label.textContent = edge.condition;
+    label.style.left = x * 100 + "%";
+    label.style.top = y * 100 + "%";
+    stage.append(label);
+  }
+  stage.append(layer);
+}
+
+function renderVisioOriginal(target, flow, citedNames, citedEdges, chunkNodes, url, regions, routes, caption) {
   const nodes = flow?.nodes || [];
   const cited = citedFlowIDs(nodes, citedNames, chunkNodes);
+  const requested = new Set(citedEdges);
+  const edges = (flow?.edges || []).flatMap(edge => {
+    const points = routes?.[edge.id];
+    if (!requested.has(edge.id) || !Array.isArray(points) || points.length < 2 ||
+        !points.every(point => Array.isArray(point) && point.length === 2 &&
+          point.every(value => Number.isFinite(value) && value >= 0 && value <= 1))) return [];
+    cited.add(edge.source);
+    cited.add(edge.target);
+    return [{edge, points}];
+  });
   const marked = nodes.filter(node => {
     const box = regions?.[node.id];
     return cited.has(node.id) && Array.isArray(box) && box.length === 4 &&
@@ -45,6 +107,8 @@ function renderVisioOriginal(target, flow, citedNames, chunkNodes, url, regions,
   note.textContent = marked.length ? "已在原图高亮 " + marked.length + " 个引用节点" :
     citedNames?.length ? "此引用的节点暂无法在原图上定位。" : "这条引用没有指定节点。";
   if (marked.length && marked.length < cited.size) note.textContent += "，部分节点无法在原图上定位。";
+  if (edges.length) note.textContent += " · " + edges.length + " 条引用连线";
+  const focused = [...marked.map(node => regions[node.id]), ...edges.map(({points}) => edgeBox(points))];
 
   const button = (label, action) => {
     const control = document.createElement("button");
@@ -92,8 +156,8 @@ function renderVisioOriginal(target, flow, citedNames, chunkNodes, url, regions,
   const reset = button("看整张", () => setView(fitZoom(), .5, .5));
   const zoomOut = button("缩小", () => zoomAroundCenter(zoom / 1.25));
   const zoomIn = button("放大", () => zoomAroundCenter(zoom * 1.25));
-  const locate = button("定位引用", () => focus(marked.map(node => regions[node.id])));
-  locate.hidden = !marked.length;
+  const locate = button("定位引用", () => focus(focused));
+  locate.hidden = !focused.length;
   toolbar.append(title, reset, zoomOut, zoomIn, locate);
   for (const node of marked) {
     const box = regions[node.id];
@@ -119,7 +183,9 @@ function renderVisioOriginal(target, flow, citedNames, chunkNodes, url, regions,
   }
   target.replaceChildren(shell);
   image.addEventListener("load", () => {
-    if (shell.isConnected) focus(marked.map(node => regions[node.id]));
+    if (!shell.isConnected) return;
+    drawVisioEdges(stage, edges, image.naturalWidth, image.naturalHeight);
+    focus(focused);
   }, { once: true });
   image.addEventListener("error", () => {
     if (!shell.isConnected) return;

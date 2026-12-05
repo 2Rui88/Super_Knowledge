@@ -192,6 +192,10 @@ dialog::backdrop {background:#242f5360;}
 .flow-original-stage {position:relative;margin-inline:auto;background:#fff;}
 .flow-original-stage img {display:block;width:100%;height:100%;}
 .flow-original-highlight {position:absolute;box-sizing:border-box;border:2px solid #315fe7;border-radius:3px;background:#416aeb25;box-shadow:0 0 0 1px #ffffffd9;pointer-events:none;}
+.flow-original-edges {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
+.flow-original-edge {fill:none;stroke:#315fe7;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke;}
+.flow-edge-arrow {fill:#315fe7;}
+.flow-edge-label {position:absolute;z-index:1;transform:translate(-50%,-50%);pointer-events:none;background:#315fe7;color:white;padding:.12rem .38rem;border-radius:.6rem;white-space:nowrap;font-size:.75rem;line-height:1.2;}
 .flow-node-links {display:flex;flex-wrap:wrap;gap:.3rem;padding:.45rem .62rem;border-bottom:1px solid #e2e9fa;}
 .flow-node-links button {background:#eef3ff;color:#2946a7;border-color:#d3dfff;}
 .flow-note {font-size:.8rem;color:#4a5d86;padding:.48rem .64rem;border-top:1px solid #e2e9fa;overflow-wrap:anywhere;}

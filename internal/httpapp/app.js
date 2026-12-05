@@ -408,7 +408,8 @@ async function showSource(reference, references = [reference], inline = element(
           const caption = meta.figure?.caption || loc;
           if (visio) {
             const render = target => renderVisioOriginal(target, meta.flow, source.citation_nodes,
-              word.nodes, sourceImageURL, meta.figure?.preview_regions, caption);
+              source.citation_edges, word.nodes, sourceImageURL, meta.figure?.preview_regions,
+              meta.figure?.preview_routes, caption);
             render(preview);
             if (inline?.isConnected) {
               inline.hidden = false;
