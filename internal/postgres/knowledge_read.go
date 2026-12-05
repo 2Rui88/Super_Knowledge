@@ -105,6 +105,33 @@ func (s Knowledge) WordSource(ctx context.Context, scope kb.Scope, chunk kb.Chun
 	return file, err
 }
 
+// CompatibleWordRegions restores original-image highlighting on historical citations only
+// when the current version stores the same Word file, embedded part and rendered preview.
+func (s Knowledge) CompatibleWordRegions(ctx context.Context, scope kb.Scope, chunk kb.Chunk, figure int) (map[string][4]float64, error) {
+	args := scopeArgs(scope)
+	args["id"], args["figure"] = chunk.ID, figure
+	var regions map[string][4]float64
+	err := s.Pool.QueryRow(ctx, `SELECT newFigure.value->'preview_regions'
+		FROM kb_chunks c `+docJoin+`
+		JOIN kb_word_files old ON (old.tenant_id,old.library_id,old.document_id,old.version)
+			=(c.tenant_id,c.library_id,c.document_id,c.version)
+		JOIN kb_word_files fresh ON (fresh.tenant_id,fresh.library_id,fresh.document_id,fresh.version)
+			=(c.tenant_id,c.library_id,c.document_id,d.current_version)
+		CROSS JOIN LATERAL jsonb_array_elements(old.figures) oldFigure
+		CROSS JOIN LATERAL jsonb_array_elements(fresh.figures) newFigure
+		WHERE `+chunkScope+` AND c.id=@id AND c.version<>d.current_version
+			AND old.content=fresh.content
+			AND oldFigure.value->'index'=to_jsonb(@figure::int)
+			AND oldFigure.value->'index'=newFigure.value->'index'
+			AND oldFigure.value->'part'=newFigure.value->'part'
+			AND oldFigure.value->'preview_png'=newFigure.value->'preview_png'
+			AND newFigure.value ? 'preview_regions' LIMIT 1`, args).Scan(&regions)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return regions, err
+}
+
 func (s Knowledge) WordTableChunks(ctx context.Context, scope kb.Scope, chunk kb.Chunk) ([]kb.Chunk, error) {
 	args := scopeArgs(scope)
 	args["library"], args["document"], args["version"] = chunk.Library, chunk.Document, chunk.Version

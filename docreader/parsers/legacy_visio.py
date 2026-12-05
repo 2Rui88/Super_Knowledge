@@ -1,5 +1,6 @@
 """Read embedded Visio 2003–2010 drawings with explicit ShapeSheet endpoint formulas."""
 import io
+import math
 from pathlib import Path
 import re
 import struct
@@ -8,6 +9,8 @@ import tempfile
 import time
 
 import olefile
+
+from . import visio_preview
 
 
 _OLE = bytes.fromhex('D0 CF 11 E0 A1 B1 1A E1')
@@ -145,18 +148,22 @@ def _shape_text(data):
     return ' '.join(_CJK_LINE_WRAP.sub('', text).split())
 
 
-def _page_graph(data, page, deadline):
+def _page_graph(data, page, deadline, placement=None):
     shapes = {}
     active = []
+    page_size = None
     for kind, shape_id, level, chunk in _chunks(data, deadline):
         while active and active[-1][0] >= level:
             active.pop()
         if kind in _SHAPES:
             if shape_id in shapes:
                 raise ValueError('duplicate legacy Visio shape ID')
-            shape = {}
+            shape = {'top_level': not active}
             shapes[shape_id] = shape
             active.append((level, shape))
+        elif kind == 0x92 and len(chunk) >= 18:
+            page_size = (struct.unpack_from('<d', chunk, 1)[0],
+                         struct.unpack_from('<d', chunk, 10)[0])
         elif active:
             shape = active[-1][1]
             if kind == 0x0E:
@@ -165,6 +172,12 @@ def _page_graph(data, page, deadline):
                 shape['ends'] = _endpoint_targets(chunk)
             elif kind == 0x85 and len(chunk) >= 27:
                 shape['arrows'] = tuple(chunk[25:27])
+            elif kind == 0x9B and shape['top_level'] and len(chunk) >= 65:
+                values = [struct.unpack_from('<d', chunk, offset)[0] for offset in (1, 10, 19, 28, 37, 46, 55)]
+                x, y, width, height, local_x, local_y, angle = values
+                if (all(math.isfinite(n) for n in values) and width > 0 and height > 0
+                        and abs(angle) < 1e-9 and chunk[63:65] == b'\0\0'):
+                    shape['bounds'] = (x-local_x, y-local_y, x-local_x+width, y-local_y+height)
 
     def ref(shape_id):
         return f'page{page}:{shape_id}'
@@ -191,7 +204,7 @@ def _page_graph(data, page, deadline):
         edges.append({'source': ref(source), 'target': ref(target), 'condition': shape.get('text', ''),
                       'direction_verified': 'vsd_formula'})
 
-    nodes = []
+    nodes, bounds = [], {}
     for shape_id in sorted(incoming.keys() | outgoing.keys()):
         name = shapes[shape_id].get('text') or ref(shape_id)
         if outgoing.get(shape_id, 0) > 1 and name.startswith('判断'):
@@ -203,10 +216,14 @@ def _page_graph(data, page, deadline):
         else:
             kind = 'unknown'
         nodes.append({'id': ref(shape_id), 'name': name, 'type': kind, 'vsdx_shape_ref': ref(shape_id)})
+        if 'bounds' in shapes[shape_id]:
+            bounds[ref(shape_id)] = shapes[shape_id]['bounds']
+    if placement is not None and page_size and bounds:
+        placement[page] = (*page_size, bounds)
     return nodes, edges, omitted
 
 
-def parse(drawing, deadline):
+def parse(drawing, deadline, placement=None):
     """Return verified graph edges from v11, with diagnostics for unsupported records."""
     if len(drawing) < 0x36 or drawing[0x1A] != 11:
         return {'status': 'unavailable', 'reason': 'unsupported legacy Visio version'}
@@ -239,7 +256,7 @@ def parse(drawing, deadline):
                     raise ValueError('unsupported legacy Visio page layout')
                 pages += 1
                 data, _ = unpack(page)
-                page_nodes, page_edges, missing = _page_graph(data, pages, deadline)
+                page_nodes, page_edges, missing = _page_graph(data, pages, deadline, placement)
                 nodes.extend(page_nodes)
                 edges.extend(page_edges)
                 omitted += missing
@@ -249,16 +266,18 @@ def parse(drawing, deadline):
         return {'status': 'failed', 'reason': 'unsupported or damaged legacy Visio structure'}
     if not edges:
         return {'status': 'unavailable', 'reason': 'no verifiable legacy Visio connections'}
+    if placement is not None and pages != 1:
+        placement.clear()
     warnings = [f'有 {omitted} 条连线的端点或方向无法确认，未列入流程。'] if omitted else []
     return {'status': 'parsed', 'nodes': nodes, 'edges': edges, 'warnings': warnings}
 
 
-def preview_png(payload, deadline, max_bytes):
+def preview_png(payload, deadline, max_bytes, geometry=None):
     """Rasterize the original Word metafile. Some Word packages name EMF files .wmf."""
     emf = len(payload) >= 88 and payload[:4] == b'\x01\x00\x00\x00' and payload[40:44] == b' EMF'
     wmf = payload.startswith((b'\xd7\xcd\xc6\x9a', b'\x01\x00\x09\x00', b'\x02\x00\x09\x00'))
     if not (emf or wmf):
-        return None
+        return None, {}
 
     def run(*args):
         remaining = deadline - time.monotonic()
@@ -272,19 +291,21 @@ def preview_png(payload, deadline, max_bytes):
         image = Path(directory, 'preview.png')
         source.write_bytes(payload)
         try:
+            regions = {}
             if emf:
                 svg = Path(directory, 'preview.svg')
                 run('emf2svg-conv', '-i', str(source), '-o', str(svg))
                 if svg.stat().st_size > _MAX_EXPANDED_BYTES:
-                    return None
+                    return None, {}
                 run('rsvg-convert', '--keep-aspect-ratio', '--width=1800', '--height=1800',
                     '--output', str(image), str(svg))
+                regions = visio_preview.regions(svg, geometry, deadline)
             else:
                 run('wmf2gd', '--maxwidth=1800', '--maxheight=1800', '-o', str(image), str(source))
             if 0 < image.stat().st_size <= max_bytes:
                 png = image.read_bytes()
                 if png.startswith(b'\x89PNG\r\n\x1a\n'):
-                    return png
+                    return png, regions
         except (OSError, TimeoutError, subprocess.SubprocessError):
-            return None
-    return None
+            return None, {}
+    return None, {}

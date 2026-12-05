@@ -1,5 +1,4 @@
-// Citations carry names. The cited chunk supplies the stable IDs, so a node with
-// the same name elsewhere in the diagram cannot be highlighted accidentally.
+// Citations carry names. The cited chunk limits candidates to the shapes it actually contains.
 function citedFlowIDs(nodes, citations, chunkNodes) {
   const allowed = Array.isArray(chunkNodes) && chunkNodes.length
     ? new Set(chunkNodes.map(node => node.id)) : null;
@@ -12,235 +11,121 @@ function citedFlowIDs(nodes, citations, chunkNodes) {
   return highlighted;
 }
 
-function flowLayout(nodes, edges) {
-  const byID = new Map(nodes.map(node => [node.id, node]));
-  const incoming = new Map(nodes.map(node => [node.id, 0]));
-  const next = new Map(nodes.map(node => [node.id, []]));
-  const depth = new Map();
-  for (const edge of edges) {
-    if (!byID.has(edge.source) || !byID.has(edge.target)) continue;
-    next.get(edge.source).push(edge.target);
-    incoming.set(edge.target, incoming.get(edge.target) + 1);
-  }
-  const walk = root => {
-    depth.set(root, 0);
-    const queue = [root];
-    for (let i = 0; i < queue.length; i++) {
-      const id = queue[i];
-      for (const target of next.get(id)) {
-        if (depth.has(target)) continue;
-        depth.set(target, depth.get(id) + 1);
-        queue.push(target);
-      }
-    }
-  };
-  for (const node of nodes) {
-    if (!depth.has(node.id) && (node.type === "startEvent" || !incoming.get(node.id))) walk(node.id);
-  }
-  for (const node of nodes) {
-    if (!depth.has(node.id)) walk(node.id);
-  }
-  const groups = new Map();
-  for (const node of nodes) {
-    const row = depth.get(node.id);
-    if (!groups.has(row)) groups.set(row, []);
-    groups.get(row).push(node);
-  }
-  const rows = [];
-  for (const level of [...groups.keys()].sort((a, b) => a - b)) {
-    const group = groups.get(level);
-    for (let start = 0; start < group.length; start += 4) rows.push(group.slice(start, start + 4));
-  }
-  const width = Math.max(2, ...rows.map(row => row.length)) * 216 + 64;
-  const positions = new Map();
-  rows.forEach((row, index) => {
-    row.forEach((node, column) => {
-      const x = width / 2 + (column - (row.length - 1) / 2) * 216;
-      positions.set(node.id, { x, y: 64 + 116 * index });
-    });
+function renderVisioOriginal(target, flow, citedNames, chunkNodes, url, regions, caption) {
+  const nodes = flow?.nodes || [];
+  const cited = citedFlowIDs(nodes, citedNames, chunkNodes);
+  const marked = nodes.filter(node => {
+    const box = regions?.[node.id];
+    return cited.has(node.id) && Array.isArray(box) && box.length === 4 &&
+      box.every(value => Number.isFinite(value) && value >= 0 && value <= 1) &&
+      box[0] < box[2] && box[1] < box[3];
   });
-  return { width, height: rows.length * 116 + 32, positions };
-}
 
-function drawFlowEdges(stage, layout, edges, highlighted) {
-  const { width, height, positions } = layout;
-  const tileHeight = 1100;
-  for (let top = 0; top < height; top += tileHeight) {
-    const canvas = document.createElement("canvas");
-    canvas.className = "flow-edges";
-    canvas.setAttribute("aria-hidden", "true");
-    canvas.width = width;
-    canvas.height = Math.min(tileHeight, height - top);
-    canvas.style.top = top + "px";
-    stage.append(canvas);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) continue;
-    ctx.translate(0, -top);
-    for (const edge of edges) {
-      const a = positions.get(edge.source), b = positions.get(edge.target);
-      if (!a || !b || a === b) continue;
-      if (Math.min(a.y, b.y) - 65 > top + tileHeight || Math.max(a.y, b.y) + 65 < top) continue;
-      const downward = b.y > a.y;
-      const sx = a.x, sy = a.y + 31, tx = b.x, ty = b.y - 34;
-      const bend = (sy + ty) / 2;
-      const side = Math.max(a.x, b.x) + 100;
-      const emphatic = highlighted.has(edge.source) && highlighted.has(edge.target);
-      ctx.strokeStyle = emphatic ? "#4566db" : "#a9b6d2";
-      ctx.fillStyle = ctx.strokeStyle;
-      ctx.lineWidth = emphatic ? 2.5 : 1.4;
-      ctx.setLineDash(edge.direction_verified === "heuristic" ? [4, 3] : []);
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      if (downward) {
-        ctx.bezierCurveTo(sx, bend, tx, bend, tx, ty);
-      } else {
-        ctx.lineTo(sx, sy + 14);
-        ctx.lineTo(side, sy + 14);
-        ctx.lineTo(side, ty - 13);
-        ctx.lineTo(tx, ty - 13);
-        ctx.lineTo(tx, ty);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(tx, ty + 1);
-      ctx.lineTo(tx - 4, ty - 6);
-      ctx.lineTo(tx + 4, ty - 6);
-      ctx.fill();
-      if (edge.condition) {
-        const label = String(edge.condition);
-        const value = label.length > 20 ? label.slice(0, 19) + "…" : label;
-        const x = downward ? (sx + tx) / 2 : side;
-        const y = downward ? bend : ty - 13;
-        ctx.font = "12px system-ui";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const labelWidth = ctx.measureText(value).width;
-        ctx.fillStyle = emphatic ? "#e6edff" : "#f7f9fd";
-        ctx.fillRect(x - labelWidth / 2 - 4, y - 8, labelWidth + 8, 16);
-        ctx.fillStyle = emphatic ? "#2a46a7" : "#536581";
-        ctx.fillText(value, x, y);
-      }
-    }
-  }
-}
-
-function renderVisioFlow(target, flow, citedNames, chunkNodes, original) {
-  const nodes = flow.nodes || [];
-  const edges = flow.edges || [];
-  const highlighted = citedFlowIDs(nodes, citedNames, chunkNodes);
   const shell = document.createElement("section");
   shell.className = "flow-viewer";
-  shell.setAttribute("aria-label", "Visio 流程图");
+  shell.setAttribute("aria-label", "Visio 原图");
   const toolbar = document.createElement("header");
   toolbar.className = "flow-toolbar";
   const title = document.createElement("strong");
-  title.textContent = "Visio 流程图";
-  toolbar.append(title);
+  title.textContent = "Visio 原图";
   const viewport = document.createElement("div");
-  viewport.className = "flow-viewport";
+  viewport.className = "flow-viewport flow-original-viewport";
   viewport.tabIndex = 0;
-  viewport.setAttribute("aria-label", "可滚动的流程图");
+  viewport.setAttribute("aria-label", "可缩放的 Visio 原图");
   const stage = document.createElement("div");
-  stage.className = "flow-stage";
-  const layout = flowLayout(nodes, edges);
-  stage.style.width = layout.width + "px";
-  stage.style.height = layout.height + "px";
-  drawFlowEdges(stage, layout, edges, highlighted);
+  stage.className = "flow-original-stage";
+  const image = new Image();
+  image.alt = caption || "Visio 原图";
+  image.draggable = false;
+  stage.append(image);
   viewport.append(stage);
+
   const note = document.createElement("p");
   note.className = "flow-note";
-  note.textContent = highlighted.size ? "已高亮 " + highlighted.size + " 个引用节点" :
-    citedNames?.length ? "这条引用中的节点无法唯一定位" : "这条引用没有指明具体节点";
-  const initialNote = note.textContent;
+  note.textContent = marked.length ? "已在原图高亮 " + marked.length + " 个引用节点" :
+    citedNames?.length ? "此引用的节点暂无法在原图上定位。" : "这条引用没有指定节点。";
+  if (marked.length && marked.length < cited.size) note.textContent += "，部分节点无法在原图上定位。";
+
+  const button = (label, action) => {
+    const control = document.createElement("button");
+    control.type = "button";
+    control.textContent = label;
+    control.addEventListener("click", action);
+    return control;
+  };
   const chips = document.createElement("div");
   chips.className = "flow-node-links";
-  const createButton = (label, action) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.addEventListener("click", action);
-    return button;
-  };
+  chips.hidden = !marked.length;
+
   let zoom = 1;
-  let originalOpen = false;
-  const setZoom = value => {
-    zoom = Math.min(1.8, Math.max(.35, value));
-    stage.style.zoom = String(zoom);
-    zoomIn.disabled = zoom >= 1.8;
-    zoomOut.disabled = zoom <= .35;
-  };
-  const find = id => {
-    const center = layout.positions.get(id);
-    viewport.scrollTo({ left: center.x * zoom - viewport.clientWidth / 2,
-      top: center.y * zoom - viewport.clientHeight / 2 });
-  };
-  const focusCitation = () => {
-    if (originalOpen) showOriginal(false);
-    const [first] = highlighted;
-    if (first) find(first);
-  };
-  const zoomOut = createButton("缩小", () => setZoom(zoom - .15));
-  const zoomIn = createButton("放大", () => setZoom(zoom + .15));
-  const reset = createButton("看整张", () => {
-    if (originalOpen) showOriginal(false);
-    setZoom(Math.min(1, (viewport.clientWidth - 12) / layout.width, (viewport.clientHeight - 12) / layout.height));
-    viewport.scrollTo(0, 0);
-  });
-  toolbar.append(reset, zoomOut, zoomIn);
-  if (highlighted.size) toolbar.append(createButton("定位引用", focusCitation));
-  let originalButton;
-  function showOriginal(show) {
-    originalOpen = show;
-    viewport.hidden = show;
-    chips.hidden = show || highlighted.size === 0;
-    zoomOut.hidden = zoomIn.hidden = show;
-    if (original) original.hidden = !show;
-    if (originalButton) originalButton.textContent = show ? "流程视图" : "查看原图";
-    note.textContent = show ? "原图预览" : initialNote;
-  }
-  for (const node of nodes) {
-    const { x, y } = layout.positions.get(node.id);
-    const mark = highlighted.has(node.id);
-    const button = createButton(node.name || node.id, () => {
-      note.textContent = node.description || node.name || node.id;
+  const maxZoom = 2;
+  const fitZoom = () => Math.min(1, viewport.clientWidth / image.naturalWidth,
+    viewport.clientHeight / image.naturalHeight);
+  const setView = (scale, x, y) => {
+    if (!image.naturalWidth || !viewport.clientWidth) return;
+    zoom = Math.max(fitZoom(), Math.min(maxZoom, scale));
+    stage.style.width = image.naturalWidth * zoom + "px";
+    stage.style.height = image.naturalHeight * zoom + "px";
+    viewport.scrollTo({
+      left: x * stage.offsetWidth - viewport.clientWidth / 2,
+      top: y * stage.offsetHeight - viewport.clientHeight / 2
     });
-    button.className = "flow-node";
-    button.dataset.nodeId = node.id;
-    button.dataset.cited = String(mark);
-    button.dataset.type = node.type || "";
-    button.style.left = x + "px";
-    button.style.top = y + "px";
-    if (node.lane) {
-      const lane = document.createElement("small");
-      lane.textContent = node.lane;
-      button.append(lane);
-    }
-    if (mark) {
-      button.setAttribute("aria-label", (node.name || node.id) + "，引用节点");
-      chips.append(createButton(node.name || node.id, () => find(node.id)));
-    }
-    stage.append(button);
+    zoomOut.disabled = zoom <= fitZoom();
+    zoomIn.disabled = zoom >= maxZoom;
+  };
+  const zoomAroundCenter = (scale) => {
+    if (!stage.offsetWidth || !stage.offsetHeight) return;
+    setView(scale, (viewport.scrollLeft + viewport.clientWidth / 2) / stage.offsetWidth,
+      (viewport.scrollTop + viewport.clientHeight / 2) / stage.offsetHeight);
+  };
+  const focus = boxes => {
+    if (!boxes.length) return setView(fitZoom(), .5, .5);
+    const left = Math.min(...boxes.map(box => box[0]));
+    const top = Math.min(...boxes.map(box => box[1]));
+    const right = Math.max(...boxes.map(box => box[2]));
+    const bottom = Math.max(...boxes.map(box => box[3]));
+    const scale = Math.min(1, (viewport.clientWidth - 44) / ((right - left) * image.naturalWidth),
+      (viewport.clientHeight - 44) / ((bottom - top) * image.naturalHeight));
+    setView(scale, (left + right) / 2, (top + bottom) / 2);
+  };
+
+  const reset = button("看整张", () => setView(fitZoom(), .5, .5));
+  const zoomOut = button("缩小", () => zoomAroundCenter(zoom / 1.25));
+  const zoomIn = button("放大", () => zoomAroundCenter(zoom * 1.25));
+  const locate = button("定位引用", () => focus(marked.map(node => regions[node.id])));
+  locate.hidden = !marked.length;
+  toolbar.append(title, reset, zoomOut, zoomIn, locate);
+  for (const node of marked) {
+    const box = regions[node.id];
+    const [left, top, right, bottom] = box;
+    const mark = document.createElement("span");
+    mark.className = "flow-original-highlight";
+    mark.dataset.nodeId = node.id;
+    mark.title = node.name || node.id;
+    mark.setAttribute("aria-hidden", "true");
+    mark.style.left = left * 100 + "%";
+    mark.style.top = top * 100 + "%";
+    mark.style.width = (right - left) * 100 + "%";
+    mark.style.height = (bottom - top) * 100 + "%";
+    stage.append(mark);
+    chips.append(button(node.name || node.id, () => focus([box])));
   }
-  chips.hidden = !highlighted.size;
-  if (original) {
-    original.hidden = true;
-    originalButton = createButton("查看原图", () => showOriginal(!originalOpen));
-    toolbar.append(originalButton);
-  }
-  shell.append(toolbar, chips, viewport);
-  if (original) shell.append(original);
-  shell.append(note);
-  if (flow.warnings?.length) {
+  shell.append(toolbar, chips, viewport, note);
+  if (flow?.warnings?.length) {
     const warnings = document.createElement("p");
     warnings.className = "flow-note";
     warnings.textContent = flow.warnings.join(" ");
     shell.append(warnings);
   }
   target.replaceChildren(shell);
-  requestAnimationFrame(() => {
+  image.addEventListener("load", () => {
+    if (shell.isConnected) focus(marked.map(node => regions[node.id]));
+  }, { once: true });
+  image.addEventListener("error", () => {
     if (!shell.isConnected) return;
-    setZoom(Math.min(1, (viewport.clientWidth - 12) / layout.width));
-    if (highlighted.size) focusCitation();
-  });
+    viewport.hidden = chips.hidden = true;
+    toolbar.querySelectorAll("button").forEach(control => control.hidden = true);
+    note.textContent = "原图暂不可预览。";
+  }, { once: true });
+  image.src = url;
 }

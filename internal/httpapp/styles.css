@@ -188,16 +188,10 @@ dialog::backdrop {background:#242f5360;}
 .flow-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:.32rem;padding:.65rem .7rem;background:#f6f8ff;border-bottom:1px solid #e2e9fa;}
 .flow-toolbar strong {flex:1;min-width:6rem;font-size:.875rem;}
 .flow-toolbar button,.flow-node-links button {padding:.33rem .48rem;font-size:.76rem;}
-.flow-viewport {position:relative;max-width:100%;height:19rem;overflow:auto;overscroll-behavior:contain;background-color:#f9fbff;background-image:radial-gradient(#dbe3f5 1px, transparent 1px);background-size:15px 15px;}
-.flow-stage {position:relative;margin-inline:auto;}
-.flow-edges {position:absolute;left:0;pointer-events:none;}
-.flow-node {position:absolute;transform:translate(-50%,-50%);width:10.7rem;height:3.8rem;line-height:1.2;padding:.4rem;overflow:hidden;overflow-wrap:anywhere;background:#fff;border:1px solid #aebbd7;color:#405070;box-shadow:0 3px 8px #35487612;}
-.flow-node[data-type="startEvent"],.flow-node[data-type="endEvent"] {border-radius:2rem;}
-.flow-node[data-type*="Gateway"] {border-radius:.5rem;background:#f7f3ff;}
-.flow-node small {display:block;color:var(--muted);font-size:.7rem;margin-top:.18rem;}
-.flow-node[data-cited="true"] {background:#eaf0ff;border:2px solid #4566db;color:#2340a2;box-shadow:0 0 0 3px #5979e126;}
-.flow-node[data-cited="true"]:hover:not(:disabled) {border-color:#4566db;background:#e2ebff;}
+.flow-original-viewport {position:relative;max-width:100%;height:clamp(17rem,47vh,28rem);overflow:auto;overscroll-behavior:contain;background:#edf2f8;}
+.flow-original-stage {position:relative;margin-inline:auto;background:#fff;}
+.flow-original-stage img {display:block;width:100%;height:100%;}
+.flow-original-highlight {position:absolute;box-sizing:border-box;border:2px solid #315fe7;border-radius:3px;background:#416aeb25;box-shadow:0 0 0 1px #ffffffd9;pointer-events:none;}
 .flow-node-links {display:flex;flex-wrap:wrap;gap:.3rem;padding:.45rem .62rem;border-bottom:1px solid #e2e9fa;}
 .flow-node-links button {background:#eef3ff;color:#2946a7;border-color:#d3dfff;}
 .flow-note {font-size:.8rem;color:#4a5d86;padding:.48rem .64rem;border-top:1px solid #e2e9fa;overflow-wrap:anywhere;}
-.flow-viewer>.source-image {max-height:25rem;margin:auto;object-fit:contain;}

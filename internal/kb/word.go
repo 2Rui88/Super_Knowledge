@@ -50,6 +50,8 @@ type WordFigure struct {
 	VisioFormat  string    `json:"visio_format,omitempty"`
 	LegacyFlow   *WordFlow `json:"legacy_flow,omitempty"`
 	PreviewPNG   []byte    `json:"preview_png,omitempty"`
+	// OriginalRegions maps source shape IDs to fractional left, top, right, bottom coordinates.
+	OriginalRegions map[string][4]float64 `json:"preview_regions,omitempty"`
 }
 
 type WordUnit struct {
@@ -500,6 +502,17 @@ func (s Service) WordFigureView(ctx context.Context, scope Scope, chunk Chunk) (
 		}
 		_, _, imageErr := wordFigureImage(pkg, figure)
 		figure.PreviewPNG = nil
+		if imageErr == nil && figure.VisioFormat == "vsd" && len(figure.OriginalRegions) == 0 {
+			if repo, ok := s.Repository.(interface {
+				CompatibleWordRegions(context.Context, Scope, Chunk, int) (map[string][4]float64, error)
+			}); ok {
+				regions, err := repo.CompatibleWordRegions(ctx, scope, chunk, figure.ID)
+				if err != nil {
+					return figure, nil, false, err
+				}
+				figure.OriginalRegions = regions
+			}
+		}
 		for i := range file.Flows {
 			if file.Flows[i].Figure == figure.ID {
 				return figure, &file.Flows[i], imageErr == nil, nil

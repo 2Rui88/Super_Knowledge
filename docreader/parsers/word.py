@@ -674,7 +674,7 @@ def enrich_legacy_visio(doc, result, timeout, max_bytes):
     graph_remaining = min(max_bytes, 8 << 20)
     appendix_titles = {unit['block']: unit for unit in result['units'] if unit['type'] == 'text'
                        and re.fullmatch(r'附录\s*[A-ZＡ-Ｚ]\s*[^\n]{0,100}流程图', unit['text'])}
-    flows = {}
+    flows, placements = {}, {}
     for figure in candidates:
         name = figure['part']
         if name not in parts:
@@ -687,7 +687,8 @@ def enrich_legacy_visio(doc, result, timeout, max_bytes):
                 continue
             input_remaining -= len(payload)
             drawing = legacy_visio.drawing_stream(payload, max_bytes)
-            flows[name] = legacy_visio.parse(drawing, deadline) if drawing else None
+            placements[name] = {}
+            flows[name] = legacy_visio.parse(drawing, deadline, placements[name]) if drawing else None
         if flows[name] is not None:
             flow = flows[name]
             size = len(json.dumps(flow, ensure_ascii=False).encode())
@@ -709,10 +710,13 @@ def enrich_legacy_visio(doc, result, timeout, max_bytes):
             break
         payload = parts[name].blob
         if len(payload) <= max_bytes:
-            png = legacy_visio.preview_png(payload, deadline, min(preview_remaining, 2 << 20))
+            geometry = placements[figure['part']].get(1) if figure['legacy_flow']['status'] == 'parsed' else None
+            png, regions = legacy_visio.preview_png(payload, deadline, min(preview_remaining, 2 << 20), geometry)
             if png:
                 preview_remaining -= len(png)
                 figure['preview_png'] = base64.b64encode(png).decode('ascii')
+                if regions:
+                    figure['preview_regions'] = regions
 
 
 def check_package(payload):

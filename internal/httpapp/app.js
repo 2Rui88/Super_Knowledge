@@ -390,38 +390,39 @@ async function showSource(reference, references = [reference], inline = element(
       if (word.figure_id) {
         const meta = await (await request(path + "?view=figure")).json();
         if (!current()) return;
-        if (meta.figure?.kind !== "visio" && !meta.flow) showExcerpt();
+        const visio = meta.figure?.kind === "visio" || Boolean(meta.flow);
+        if (!visio) showExcerpt();
         if (meta.figure?.caption) position.textContent += " · " + meta.figure.caption;
-        let original = null;
-        if (meta.available) {
-          original = new Image();
-          original.className = "source-image";
-          original.alt = meta.figure?.caption || loc;
-        }
         const parsedFlow = meta.flow?.status === "parsed" && meta.flow.nodes?.length;
         if (meta.figure?.visio_format === "vsd" && !parsedFlow) {
           position.textContent += " · 连线结构未能确认";
         }
-        if (parsedFlow) {
-          renderVisioFlow(preview, meta.flow, source.citation_nodes, word.nodes, original);
-          if (inline?.isConnected) {
-            inline.hidden = false;
-            renderVisioFlow(inline, meta.flow, source.citation_nodes, word.nodes);
-          }
-        } else if (original) {
-          preview.replaceChildren(original);
-        } else {
+        if (!meta.available) {
           preview.textContent = "原图暂不可预览。";
+          return;
         }
-        if (original) {
-          try {
-            const blob = await (await request(path + "?view=image")).blob();
-            if (!current()) return;
-            sourceImageURL = URL.createObjectURL(blob);
-            original.src = sourceImageURL;
-          } catch {
-            if (current()) position.textContent += " · 原图暂不可预览";
+        try {
+          const blob = await (await request(path + "?view=image")).blob();
+          if (!current()) return;
+          sourceImageURL = URL.createObjectURL(blob);
+          const caption = meta.figure?.caption || loc;
+          if (visio) {
+            const render = target => renderVisioOriginal(target, meta.flow, source.citation_nodes,
+              word.nodes, sourceImageURL, meta.figure?.preview_regions, caption);
+            render(preview);
+            if (inline?.isConnected) {
+              inline.hidden = false;
+              render(inline);
+            }
+          } else {
+            const img = new Image();
+            img.className = "source-image";
+            img.alt = caption;
+            img.src = sourceImageURL;
+            preview.replaceChildren(img);
           }
+        } catch {
+          if (current()) preview.textContent = "原图暂不可预览。";
         }
       } else if (word.table_id) {
         const table = await (await request(path + "?view=table")).json();
