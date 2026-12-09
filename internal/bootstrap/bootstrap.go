@@ -19,6 +19,7 @@ import (
 	"superknowledge/internal/ingestion"
 	"superknowledge/internal/jobs"
 	"superknowledge/internal/kb"
+	"superknowledge/internal/langfuse"
 	"superknowledge/internal/memory"
 	"superknowledge/internal/model"
 	"superknowledge/internal/postgres"
@@ -119,12 +120,11 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 	imports := ingestion.Service{Queue: queue, Knowledge: knowledge, Store: knowledgeStore, PDF: pdf, Converter: docConverter}
 	imports.Register()
 	principal := run.Key{Tenant: settings.Identity.Tenant, Actor: settings.Identity.Actor, Agent: settings.Identity.Agent}
-	chatWorker := worker.Worker{Queue: queue, Runs: runs, Executor: agent.Engine{Chat: chat, Knowledge: knowledge, History: history, Recorder: runs, Settings: settings.Agent},
+	chatWorker := worker.Worker{Queue: queue, Runs: runs, Executor: agent.Engine{Chat: chat, ChatModel: modelName, Knowledge: knowledge, History: history, Recorder: runs, Settings: settings.Agent},
 		Log: logger, Principal: principal, Libraries: settings.Identity.AllowedLibraries, SummaryThreshold: settings.Memory.SummaryThreshold,
 		CacheCommitted: history.CacheCommitted, RefreshSummary: func(ctx context.Context, key run.Key) (bool, error) {
 			return history.Refresh(ctx, key, chat, agent.SummaryPrompt)
 		}}
-	chatWorker.Register()
 	return &Application{settings: settings, close: func() { queue.Close(); _ = cache.Close(); pool.Close() }, reader: reader,
 		knowledge: knowledge, runs: runs, modelName: modelName, queue: queue, ingestion: imports, chatWorker: chatWorker, log: logger}, nil
 }
@@ -132,6 +132,7 @@ func Open(ctx context.Context, settings config.Settings) (*Application, error) {
 func (app *Application) Close() { app.close() }
 
 func (app *Application) Seed(ctx context.Context, dir string) ([]kb.IngestResult, error) {
+	app.chatWorker.Register()
 	stop, err := app.queue.Start(ctx, app.ingestion.PDF.Vision != nil)
 	if err != nil {
 		return nil, err
@@ -163,6 +164,10 @@ func (app *Application) Serve(ctx context.Context, role string) error {
 	}
 	defer listener.Close()
 	if role != "api" {
+		chatWorker := app.chatWorker
+		chatWorker.Tracing = langfuse.Open(ctx, app.log)
+		defer chatWorker.Tracing.Close()
+		chatWorker.Register()
 		stop, err := app.queue.Start(ctx, app.ingestion.PDF.Vision != nil)
 		if err != nil {
 			return err

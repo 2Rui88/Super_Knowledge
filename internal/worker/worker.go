@@ -13,6 +13,7 @@ import (
 
 	"superknowledge/internal/jobs"
 	"superknowledge/internal/kb"
+	"superknowledge/internal/langfuse"
 	"superknowledge/internal/postgres"
 	"superknowledge/internal/run"
 )
@@ -25,6 +26,7 @@ type Worker struct {
 	Queue            *jobs.Scheduler
 	Runs             postgres.Runs
 	Executor         Executor
+	Tracing          *langfuse.Tracer
 	Log              *slog.Logger
 	Principal        run.Key
 	Libraries        []string
@@ -93,10 +95,13 @@ func (w Worker) execute(ctx context.Context, j jobs.Job) (jobs.Outcome, error) {
 	if r.Key.Actor != w.Principal.Actor || r.Key.Agent != w.Principal.Agent || !allowed.AllowsLibraries(r.Scope.Tenant, r.Scope.Libraries) {
 		return jobs.Outcome{}, fmt.Errorf("scope_revoked: %w", asynq.SkipRetry)
 	}
-	if err := w.Runs.Emit(ctx, r.ID, "run_started", map[string]string{"status": "running"}); err != nil {
+	ctx, span := w.Tracing.StartRun(ctx, r)
+	var outcome run.Outcome
+	defer func() { langfuse.FinishRun(span, outcome, err) }()
+	if err = w.Runs.Emit(ctx, r.ID, "run_started", map[string]string{"status": "running"}); err != nil {
 		return jobs.Outcome{}, err
 	}
-	outcome, err := w.Executor.Execute(ctx, r)
+	outcome, err = w.Executor.Execute(ctx, r)
 	if err != nil {
 		return jobs.Outcome{}, err
 	}

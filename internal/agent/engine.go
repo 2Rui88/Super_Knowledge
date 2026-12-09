@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"superknowledge/internal/kb"
+	"superknowledge/internal/langfuse"
 	"superknowledge/internal/memory"
 	"superknowledge/internal/model"
 	"superknowledge/internal/run"
@@ -39,6 +40,7 @@ type Recorder interface {
 
 type Engine struct {
 	Chat      model.Chat
+	ChatModel string
 	Knowledge Knowledge
 	History   History
 	Recorder  Recorder
@@ -134,9 +136,11 @@ func (s *execution) loop(ctx context.Context) (run.Outcome, error) {
 			}
 			start := time.Now()
 			before := len(s.tools.chunks)
-			toolCtx, cancel := context.WithTimeout(ctx, s.engine.Settings.ToolTimeout)
+			toolCtx, toolSpan := langfuse.StartTool(ctx, call.Function.Name, round)
+			toolCtx, cancel := context.WithTimeout(toolCtx, s.engine.Settings.ToolTimeout)
 			result := s.tools.execute(toolCtx, call)
 			cancel()
+			langfuse.FinishTool(toolSpan, result.Status, len(result.Results))
 			s.tools.lastStatus = result.Status
 			data, err := json.Marshal(result)
 			if err != nil {

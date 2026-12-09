@@ -6,7 +6,11 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
+	"superknowledge/internal/langfuse"
 	"superknowledge/internal/memory"
 	"superknowledge/internal/model"
 )
@@ -77,7 +81,7 @@ func (s *execution) request(purpose, instruction string, data *model.Message, to
 func (s *execution) call(ctx context.Context, purpose, instruction string, data *model.Message, tools []model.Tool, round int) (model.Response, error) {
 	limit := s.inputLimit()
 	temporary, overflow, empty := false, false, false
-	for {
+	for attempt := 1; ; attempt++ {
 		req, err := s.request(purpose, instruction, data, tools, limit)
 		if err != nil {
 			return model.Response{}, err
@@ -109,8 +113,23 @@ func (s *execution) call(ctx context.Context, purpose, instruction string, data 
 		if purpose == "repair" {
 			onDelta = nil
 		}
-		reply, err := s.engine.Chat.Complete(ctx, req, onDelta)
-		s.tools.observe(req.Messages)
+		callCtx, span := langfuse.StartGeneration(ctx, s.engine.ChatModel, purpose, round, attempt)
+		if span.IsRecording() {
+			emit := onDelta
+			firstText := true
+			onDelta = func(text string) error {
+				if firstText && text != "" {
+					firstText = false
+					span.SetAttributes(attribute.String("langfuse.observation.completion_start_time",
+						time.Now().UTC().Format(time.RFC3339Nano)))
+				}
+				if emit != nil {
+					return emit(text)
+				}
+				return nil
+			}
+		}
+		reply, err := s.engine.Chat.Complete(callCtx, req, onDelta)
 		usage := reply.Usage
 		if usage.Input == 0 {
 			usage.Input = model.InputCost(req.Messages, tools)
@@ -121,6 +140,8 @@ func (s *execution) call(ctx context.Context, purpose, instruction string, data 
 				usage.Output += model.Tokens(call.Function.Arguments)
 			}
 		}
+		langfuse.FinishGeneration(span, reply, usage, err)
+		s.tools.observe(req.Messages)
 		s.usage.Add(usage)
 		if err == nil {
 			err = flush()
