@@ -23,6 +23,21 @@ PostgreSQL 命名卷保存原始上传、索引和任务账本。Redis 命名卷
 
 可以用 `docker compose up -d --scale worker=2 --wait` 增加 worker 副本。各副本使用相同的身份、队列、模型和依赖设置。API 和 worker 可用同一镜像分别执行 `api`、`worker` 命令。单进程部署执行 `serve`。同一宿主机直接运行两个角色时，分别设置 `SK_ADDR` 以避免端口冲突。
 
+### 聊天追踪接入 Langfuse
+
+默认关闭。启用时，在 Langfuse 项目中创建 API 密钥，并在本地 Compose 的 `.env` 或 worker 的部署环境中设置以下变量。宿主机直接运行 `worker` 或 `serve` 时，使用进程环境变量。
+
+| 变量 | 设置值 |
+| --- | --- |
+| `SK_LANGFUSE_ENABLED` | `true` 启用，`false` 关闭 |
+| `SK_LANGFUSE_HOST` | 项目所在地区的 HTTPS 地址，例如日本区为 `https://jp.cloud.langfuse.com` |
+| `SK_LANGFUSE_PUBLIC_KEY` | Langfuse 项目 Public Key |
+| `SK_LANGFUSE_SECRET_KEY` | Langfuse 项目 Secret Key |
+
+部署含追踪功能的新镜像后，修改 Compose 设置时用 `docker compose up -d --no-deps worker` 重新创建 worker。每次聊天执行生成一条 trace，可按 `run_id` 对照 PostgreSQL。模型调用与重试、搜索、读取各有自己的耗时和状态。会话标识以项目密钥做哈希，原始问答、提示词、工具参数、知识库正文和上游错误正文留在本地。
+
+追踪记录走内存队列批量发送。Langfuse 暂停或网络异常时，聊天和 PostgreSQL 业务记录继续运行，未成功上报的追踪可能丢失。关闭开关后，新聊天停止采集 Langfuse 追踪。
+
 ## 使用宿主机运行 Go 服务
 
 只启动 Compose 的数据库和缓存，再在宿主机运行 Go 服务。需要 Go 1.25 或更新版本。若 Docker 版应用已占用 8090，先运行 `docker compose stop api worker`。

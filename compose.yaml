@@ -64,6 +64,10 @@ services:
     environment:
       <<: *app_environment
       SK_ADDR: "127.0.0.1:8090"
+      SK_LANGFUSE_ENABLED: "${SK_LANGFUSE_ENABLED:-false}"
+      SK_LANGFUSE_HOST: "${SK_LANGFUSE_HOST:-}"
+      SK_LANGFUSE_PUBLIC_KEY: "${SK_LANGFUSE_PUBLIC_KEY:-}"
+      SK_LANGFUSE_SECRET_KEY: "${SK_LANGFUSE_SECRET_KEY:-}"
     healthcheck: *app_healthcheck
     stop_grace_period: 20s
 
