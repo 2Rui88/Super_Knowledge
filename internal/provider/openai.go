@@ -114,7 +114,10 @@ func (c Client) Embed(ctx context.Context, texts []string) ([][]float32, error) 
 }
 
 type streamChunk struct {
-	Usage   model.Usage     `json:"usage"`
+	Usage struct {
+		Input  *int `json:"prompt_tokens"`
+		Output *int `json:"completion_tokens"`
+	} `json:"usage"`
 	Error   json.RawMessage `json:"error"`
 	Choices []struct {
 		Finish string `json:"finish_reason"`
@@ -166,8 +169,13 @@ func readStream(source io.Reader, emit func(string) error) (model.Response, erro
 		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
 			return result, fmt.Errorf("%w: model stream failed", model.ErrTemporary)
 		}
-		if chunk.Usage.Input != 0 || chunk.Usage.Output != 0 {
-			result.Usage = chunk.Usage
+		if chunk.Usage.Input != nil {
+			result.Usage.Input = *chunk.Usage.Input
+			result.InputUsageReported = true
+		}
+		if chunk.Usage.Output != nil {
+			result.Usage.Output = *chunk.Usage.Output
+			result.OutputUsageReported = true
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Finish != "" {

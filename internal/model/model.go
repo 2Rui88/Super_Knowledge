@@ -57,10 +57,12 @@ type Request struct {
 }
 
 type Response struct {
-	Text   string
-	Calls  []ToolCall
-	Finish string
-	Usage  Usage
+	Text                string
+	Calls               []ToolCall
+	Finish              string
+	Usage               Usage
+	InputUsageReported  bool
+	OutputUsageReported bool
 }
 
 type Chat interface {
